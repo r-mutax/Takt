@@ -1,0 +1,14 @@
+# Dependencies & build output
+node_modules/
+dist/
+coverage/
+
+# Secrets (NEVER commit real API keys)
+.env
+.env.local
+.env.*.local
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
