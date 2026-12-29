@@ -1,6 +1,6 @@
 # Issue 002: Tool System, Workspace Guard, and MVP Tools
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: flash
 - **Depends On**: 001
 
@@ -53,8 +53,8 @@ Implement the workspace path safety guard, the `ToolRegistry` with token-saving 
    - Test `run_command` simple echo command (e.g. `node -e "console.log('hi')"`) and non-zero exit handling.
 
 ## Acceptance Criteria
-- [ ] All 4 tools + registry + workspace guard implemented cleanly with strict TypeScript
-- [ ] Path traversal and `.env` read protection verified by tests
-- [ ] Output truncation verified by tests
-- [ ] `npm run typecheck` passes
-- [ ] `npm test` passes
+- [x] All 4 tools + registry + workspace guard implemented cleanly with strict TypeScript
+- [x] Path traversal and `.env` read protection verified by tests
+- [x] Output truncation verified by tests
+- [x] `npm run typecheck` passes
+- [x] `npm test` passes

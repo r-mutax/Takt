@@ -1,6 +1,6 @@
 # Issue 003: Gemini API Client Adapter (`@google/genai`)
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: flash
 - **Depends On**: 001
 
@@ -37,7 +37,7 @@ Implement `GeminiLlmClient` in `src/llm/gemini-client.ts` wrapping the official 
    - Test `GeminiLlmClient.generate` with mocked `generateContent` returning (a) plain text + usageMetadata, (b) functionCalls + missing usageMetadata, and (c) verifying `systemInstruction` and `model` are forwarded correctly.
 
 ## Acceptance Criteria
-- [ ] `GeminiLlmClient` cleanly implements `LlmClient` using `@google/genai`
-- [ ] Unit tests run completely offline with 0 API calls
-- [ ] `npm run typecheck` passes
-- [ ] `npm test` passes
+- [x] `GeminiLlmClient` cleanly implements `LlmClient` using `@google/genai`
+- [x] Unit tests run completely offline with 0 API calls
+- [x] `npm run typecheck` passes
+- [x] `npm test` passes

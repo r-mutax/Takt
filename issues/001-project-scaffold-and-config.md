@@ -1,6 +1,6 @@
 # Issue 001: Project Scaffold, Shared Types, and Config Loader
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: flash
 - **Depends On**: none
 
@@ -64,8 +64,8 @@ Initialize the Node.js/TypeScript/Vitest toolchain for `takt`, define the shared
    - Test `parseDotEnv`, default values, env overrides (`GEMINI_API_KEY`, `TAKT_MODEL`), CLI flag overrides, precedence (CLI > env > `.env` > default), and invalid numeric flags.
 
 ## Acceptance Criteria
-- [ ] `npm install` succeeds cleanly in `C:\src\takt`
-- [ ] `src/types.ts` exports all required interfaces cleanly without `any`
-- [ ] `src/config.ts` loads defaults, `.env`, env vars, and CLI args with proper precedence
-- [ ] `npm run typecheck` passes
-- [ ] `npm test` passes
+- [x] `npm install` succeeds cleanly in `C:\src\takt`
+- [x] `src/types.ts` exports all required interfaces cleanly without `any`
+- [x] `src/config.ts` loads defaults, `.env`, env vars, and CLI args with proper precedence
+- [x] `npm run typecheck` passes
+- [x] `npm test` passes

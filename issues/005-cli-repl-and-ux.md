@@ -1,6 +1,6 @@
 # Issue 005: CLI Entry Point, Interactive REPL, and `takt` Command UX
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: flash
 - **Depends On**: 004
 
@@ -45,8 +45,8 @@ Build the `takt` CLI entry point (`src/cli.ts`) supporting `--help`, one-shot mo
    - Test `handleSlashCommand` for `/help`, `/usage`, `/clear`, `/exit`, and normal text.
 
 ## Acceptance Criteria
-- [ ] `src/cli.ts` supports `--help`, `-p` one-shot, and interactive REPL
-- [ ] `npm run build` produces `dist/cli.js` with `#!/usr/bin/env node`
-- [ ] `node dist/cli.js --help` exits 0 and displays usage
-- [ ] `npm run typecheck` passes
-- [ ] `npm test` passes
+- [x] `src/cli.ts` supports `--help`, `-p` one-shot, and interactive REPL
+- [x] `npm run build` produces `dist/cli.js` with `#!/usr/bin/env node`
+- [x] `node dist/cli.js --help` exits 0 and displays usage
+- [x] `npm run typecheck` passes
+- [x] `npm test` passes

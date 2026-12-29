@@ -1,6 +1,6 @@
 # Issue 004: Core Agent Loop and Token Budget Guard
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: flash
 - **Depends On**: 002, 003
 
@@ -62,7 +62,7 @@ Implement `TokenTracker` and `AgentLoop` (ReAct tool-calling loop) with step lim
    - Test: (1) direct answer in 1 step, (2) multi-step tool call -> tool result -> final answer, (3) confirmation approved vs denied (`write_file` not called when denied, denial passed back to LLM), (4) `maxSteps` stop brake, (5) `tokenBudget` stop brake, (6) `clearHistory()` resets conversation history.
 
 ## Acceptance Criteria
-- [ ] `TokenTracker` and `AgentLoop` handle normal, multi-tool, denied-tool, max-steps, and token-budget scenarios cleanly
-- [ ] All tests run offline with mocked `LlmClient`
-- [ ] `npm run typecheck` passes
-- [ ] `npm test` passes
+- [x] `TokenTracker` and `AgentLoop` handle normal, multi-tool, denied-tool, max-steps, and token-budget scenarios cleanly
+- [x] All tests run offline with mocked `LlmClient`
+- [x] `npm run typecheck` passes
+- [x] `npm test` passes
