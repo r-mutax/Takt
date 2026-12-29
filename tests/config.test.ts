@@ -2,7 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { assertApiKey, loadConfig, parseDotEnv } from '../src/config.js';
+import {
+  assertApiKey,
+  getPackageVersion,
+  loadConfig,
+  parseDotEnv,
+} from '../src/config.js';
 
 const tempDirs: string[] = [];
 
@@ -65,6 +70,8 @@ describe('loadConfig', () => {
       workspaceRoot: path.resolve(dir),
       autoApprove: false,
       showHelp: false,
+      noColor: false,
+      showVersion: false,
     });
     expect(config.prompt).toBeUndefined();
   });
@@ -144,6 +151,18 @@ describe('loadConfig', () => {
     expect(config.apiKey).toBe('');
   });
 
+  it('parses --no-color, -v, and --version flags', () => {
+    const dir = createTempDir();
+
+    const shortVersion = loadConfig(['-v'], {}, dir);
+    expect(shortVersion.showVersion).toBe(true);
+    expect(shortVersion.noColor).toBe(false);
+
+    const longFlags = loadConfig(['--version', '--no-color'], {}, dir);
+    expect(longFlags.showVersion).toBe(true);
+    expect(longFlags.noColor).toBe(true);
+  });
+
   it('throws clear errors on invalid numeric flags or missing flag values', () => {
     const dir = createTempDir();
 
@@ -173,5 +192,11 @@ describe('assertApiKey', () => {
 
     const validConfig = loadConfig([], { GEMINI_API_KEY: 'test-key' }, dir);
     expect(() => assertApiKey(validConfig)).not.toThrow();
+  });
+});
+
+describe('getPackageVersion', () => {
+  it('resolves the package version string from package.json', () => {
+    expect(getPackageVersion()).toBe('0.1.0');
   });
 });

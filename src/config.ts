@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { TaktConfig } from './types.js';
 
@@ -109,6 +110,8 @@ export function loadConfig(
   let maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS;
   let autoApprove = false;
   let showHelp = false;
+  let noColor = false;
+  let showVersion = false;
   let prompt: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
@@ -116,6 +119,16 @@ export function loadConfig(
 
     if (arg === '-h' || arg === '--help') {
       showHelp = true;
+      continue;
+    }
+
+    if (arg === '-v' || arg === '--version') {
+      showVersion = true;
+      continue;
+    }
+
+    if (arg === '--no-color') {
+      noColor = true;
       continue;
     }
 
@@ -200,6 +213,8 @@ export function loadConfig(
     workspaceRoot,
     autoApprove,
     showHelp,
+    noColor,
+    showVersion,
   };
 
   if (prompt !== undefined) {
@@ -217,5 +232,27 @@ export function assertApiKey(config: TaktConfig): void {
     throw new Error(
       'Missing GEMINI_API_KEY. Set GEMINI_API_KEY in your environment or .env file.',
     );
+  }
+}
+
+/**
+ * Resolve package version from `package.json`, falling back safely on error.
+ */
+export function getPackageVersion(): string {
+  try {
+    const require = createRequire(import.meta.url);
+    const pkg: unknown = require('../package.json');
+    if (
+      typeof pkg === 'object' &&
+      pkg !== null &&
+      'version' in pkg &&
+      typeof pkg.version === 'string' &&
+      pkg.version.trim() !== ''
+    ) {
+      return pkg.version;
+    }
+    return '0.0.0';
+  } catch {
+    return '0.0.0';
   }
 }

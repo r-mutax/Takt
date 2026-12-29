@@ -4,6 +4,7 @@ import type {
   FunctionCallPart,
   FunctionResponsePart,
   LlmClient,
+  LlmResponse,
   MessagePart,
   TokenUsage,
   ToolResult,
@@ -18,8 +19,10 @@ export const DEFAULT_SYSTEM_INSTRUCTION =
   'Use tools carefully with exact arguments, avoid redundant calls, and keep outputs concise. ' +
   "Answer clearly in the user's language.";
 
-/** Optional UI observability hooks invoked around tool execution. */
+/** Optional UI observability hooks invoked around LLM calls and tool execution. */
 export interface AgentLoopCallbacks {
+  onLlmStart?: (step: number, maxSteps: number) => void;
+  onLlmEnd?: (step: number) => void;
   onToolCall?: (name: string, args: Record<string, unknown>) => void;
   onToolResult?: (name: string, result: ToolResult) => void;
 }
@@ -109,11 +112,17 @@ export class AgentLoop {
 
     try {
       for (let step = 1; step <= limit; step++) {
-        const response = await this.llm.generate({
-          systemInstruction: this.systemInstruction,
-          contents: [...this._history],
-          tools: this.registry.getDefinitions(),
-        });
+        let response: LlmResponse;
+        this.callbacks?.onLlmStart?.(step, limit);
+        try {
+          response = await this.llm.generate({
+            systemInstruction: this.systemInstruction,
+            contents: [...this._history],
+            tools: this.registry.getDefinitions(),
+          });
+        } finally {
+          this.callbacks?.onLlmEnd?.(step);
+        }
 
         this.tracker.record(response.usage);
         turnUsage.promptTokens += response.usage.promptTokens;

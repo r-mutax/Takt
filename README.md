@@ -81,6 +81,8 @@ REPL 内で使えるスラッシュコマンド:
 | `--token-budget <n>` | セッション全体のトークン予算上限 | `50000` |
 | `--max-output-chars <n>` | 切り詰め前のツール出力最大文字数 | `8000` |
 | `-y, --yes` | `write_file` / `run_command` の実行確認を自動承認 | `false` |
+| `--no-color` | カラー出力（ANSI エスケープシーケンス）を無効化 | `false` |
+| `-v, --version` | バージョン番号を表示して終了 | `false` |
 | `-h, --help` | ヘルプを表示して終了 | `false` |
 
 ## 開発用コマンド

@@ -122,4 +122,6 @@ export interface TaktConfig {
   autoApprove: boolean;
   prompt?: string;
   showHelp: boolean;
+  noColor: boolean;
+  showVersion: boolean;
 }

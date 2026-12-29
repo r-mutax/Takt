@@ -26,6 +26,7 @@ Takt is a minimal, token-efficient CLI coding agent powered by the Gemini API (`
 4. **Zero API cost in tests**: Unit tests must mock `LlmClient` / SDK calls and never hit the network.
 5. **Security**: Never read or log `.env` or API keys. All filesystem tools must enforce workspace root boundaries.
 6. **Token efficiency**: Read only files listed in your assigned Issue or directly referenced. Keep reports concise.
+7. **Human review gate**: Keep upstream Go/No-Go (`consider/`, `issues/`) and downstream sign-off with the human — after `code-reviewer` passes, pause before `git commit`/`git push` and present a concise change summary, `git diff --stat`, and how to try/verify the change (unless the user explicitly asks to commit/push directly).
 
 ## Skills (Load On Demand)
 - Planning / breaking down issues -> `.agents/skills/issue-planner/SKILL.md`

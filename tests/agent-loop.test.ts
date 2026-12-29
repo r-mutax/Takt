@@ -512,4 +512,111 @@ describe('AgentLoop', () => {
       { role: 'user', parts: [{ type: 'text', text: 'Turn 3' }] },
     ]);
   });
+
+  it('invokes onLlmStart and onLlmEnd in order across multi-step tool calls', async () => {
+    const events: string[] = [];
+    const readTool = createStubTool('read_file', false, async () => {
+      events.push('execute');
+      return { ok: true, output: 'file contents' };
+    });
+    const registry = new ToolRegistry([readTool]);
+    const tracker = new TokenTracker(5000);
+
+    const { llm } = createQueuedLlm([
+      {
+        functionCalls: [
+          { type: 'function_call', name: 'read_file', args: { input: 'a.ts' } },
+        ],
+        usage: { promptTokens: 40, candidatesTokens: 10, totalTokens: 50 },
+      },
+      {
+        text: 'All done.',
+        functionCalls: [],
+        usage: { promptTokens: 60, candidatesTokens: 15, totalTokens: 75 },
+      },
+    ]);
+
+    const loop = new AgentLoop({
+      llm,
+      registry,
+      tracker,
+      workspaceRoot: 'C:\\workspace',
+      maxSteps: 4,
+      confirm: async () => true,
+      callbacks: {
+        onLlmStart: (step, maxSteps) => {
+          events.push(`llmStart:${step}/${maxSteps}`);
+        },
+        onLlmEnd: (step) => {
+          events.push(`llmEnd:${step}`);
+        },
+        onToolCall: (name) => {
+          events.push(`toolCall:${name}`);
+        },
+        onToolResult: (name) => {
+          events.push(`toolResult:${name}`);
+        },
+      },
+    });
+
+    const result = await loop.runTurn('Read a.ts');
+    expect(result.stopReason).toBe('completed');
+    expect(events).toEqual([
+      'llmStart:1/4',
+      'llmEnd:1',
+      'toolCall:read_file',
+      'execute',
+      'toolResult:read_file',
+      'llmStart:2/4',
+      'llmEnd:2',
+    ]);
+  });
+
+  it('still invokes onLlmEnd in finally when llm.generate rejects', async () => {
+    const events: string[] = [];
+    const registry = new ToolRegistry([]);
+    const tracker = new TokenTracker(5000);
+    let stepCalls = 0;
+
+    const rejectingLlm: LlmClient = {
+      async generate(): Promise<LlmResponse> {
+        stepCalls++;
+        if (stepCalls === 1) {
+          return {
+            text: 'Ok',
+            functionCalls: [],
+            usage: { promptTokens: 10, candidatesTokens: 5, totalTokens: 15 },
+          };
+        }
+        throw new Error('Network failure');
+      },
+    };
+
+    const loop = new AgentLoop({
+      llm: rejectingLlm,
+      registry,
+      tracker,
+      workspaceRoot: 'C:\\workspace',
+      maxSteps: 3,
+      confirm: async () => true,
+      callbacks: {
+        onLlmStart: (step, maxSteps) => {
+          events.push(`llmStart:${step}/${maxSteps}`);
+        },
+        onLlmEnd: (step) => {
+          events.push(`llmEnd:${step}`);
+        },
+      },
+    });
+
+    await loop.runTurn('Turn 1');
+    await expect(loop.runTurn('Turn 2')).rejects.toThrow('Network failure');
+    expect(events).toEqual([
+      'llmStart:1/3',
+      'llmEnd:1',
+      'llmStart:1/3',
+      'llmEnd:1',
+    ]);
+    expect(loop.history).toHaveLength(2);
+  });
 });
