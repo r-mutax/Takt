@@ -36,3 +36,4 @@ Use this checklist to review implemented issues in `C:\src\takt` with minimal to
 4. **Output Verdict**
    - Start with `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`.
    - List findings grouped by severity (`Critical`, `Warning`, `Nit`) with exact file paths and concrete fixes. Keep it concise.
+   - **Learnings Capture**: When issuing `REQUEST_CHANGES` (or identifying recurring `Critical` / `Warning` pitfalls), append 1–2 concise `- [ ] <YYYY-MM-DD> [<area>] <concise lesson>` lines per genuinely recurring lesson to `docs/learnings-inbox.md` under `## Inbox`. Skip trivial one-off nits, and never log secrets or `.env` values.

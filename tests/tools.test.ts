@@ -139,7 +139,12 @@ describe('MVP workspace tools', () => {
   });
 
   afterEach(async () => {
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    await fs.rm(tmpDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
   });
 
   it('list_files ignores .git, node_modules, dist and respects maxDepth', async () => {

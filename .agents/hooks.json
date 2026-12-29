@@ -13,5 +13,25 @@
         ]
       }
     ]
+  },
+  "learnings-inbox-reminder": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./scripts/check-learnings-inbox.mjs",
+        "timeout": 5
+      }
+    ]
+  },
+  "session-handoff-loader": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./scripts/load-handoff.mjs",
+        "timeout": 5
+      }
+    ]
   }
 }

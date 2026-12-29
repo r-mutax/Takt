@@ -14,6 +14,9 @@
 ## Target Files (Create / Modify)
 - `<path>`
 
+## Non-Goals
+- <Explicitly out of scope for this issue>
+
 ## Requirements
 - <Concrete requirement 1>
 - <Concrete requirement 2>

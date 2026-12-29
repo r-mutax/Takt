@@ -11,6 +11,8 @@ Takt is a minimal, token-efficient CLI coding agent powered by the Gemini API (`
 - `src/cli.ts` — Entry point (`takt` REPL & `-p` one-shot mode).
 - `tests/` — Vitest unit tests (mocked LLM; zero real API calls).
 - `issues/` — Local Markdown issue tracker.
+- `consider/` — Spec exploration, proposals, and review notes before issue creation.
+- `logs/` — Daily session handoff logs (`YYYY-MM-DD.md`).
 
 ## Commands
 - Typecheck: `npm run typecheck`
@@ -26,6 +28,9 @@ Takt is a minimal, token-efficient CLI coding agent powered by the Gemini API (`
 6. **Token efficiency**: Read only files listed in your assigned Issue or directly referenced. Keep reports concise.
 
 ## Skills (Load On Demand)
+- Planning / breaking down issues -> `.agents/skills/issue-planner/SKILL.md`
+- Exploring & reviewing specs -> `.agents/skills/spec-pipeline/SKILL.md`
 - Implementing an issue -> `.agents/skills/issue-worker/SKILL.md`
 - Reviewing changes -> `.agents/skills/code-reviewer/SKILL.md`
 - Core architecture / tool contract details -> `.agents/skills/takt-architecture/SKILL.md`
+- Session wrap-up / handoff note -> `.agents/skills/session-handoff/SKILL.md`
