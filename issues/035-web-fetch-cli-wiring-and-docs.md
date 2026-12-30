@@ -1,6 +1,6 @@
 # Issue 035: CLI `--web-fetch` Opt-In Wiring, Mode Enforcement & Docs
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: flash
 - **Depends On**: 033, 034
 

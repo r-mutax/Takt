@@ -1,5 +1,6 @@
 import type { Tool } from '../types.js';
 import { editFileTool } from './edit-file.js';
+import { createGlobTool, globTool } from './glob.js';
 import { createGrepTool, grepTool } from './grep.js';
 import { listFilesTool } from './list-files.js';
 import { createLoadSkillTool } from './load-skill.js';
@@ -20,6 +21,8 @@ export {
   runCommandTool,
   grepTool,
   createGrepTool,
+  globTool,
+  createGlobTool,
   createLoadSkillTool,
 };
 
@@ -32,5 +35,6 @@ export function createDefaultTools(): Tool[] {
     editFileTool,
     runCommandTool,
     grepTool,
+    globTool,
   ];
 }

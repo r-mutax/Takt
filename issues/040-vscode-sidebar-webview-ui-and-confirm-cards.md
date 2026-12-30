@@ -1,6 +1,6 @@
 # Issue 040: Sidebar Webview UI & Danger Confirmation Cards
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: flash
 - **Depends On**: 038
 
@@ -44,6 +44,6 @@ Build the framework-free, XSS-proof (`textContent`-only) Sidebar Webview UI and 
 - Verify `extensions/vscode` `typecheck`, `test`, and `build` (`dist/extension.js` + `dist/webview.js` bundled cleanly).
 
 ## Acceptance Criteria
-- [ ] Zero `innerHTML` / `insertAdjacentHTML` in `extensions/vscode/src/webview/main.ts`
-- [ ] Confirmation cards preserve full `web_search` query, full `web_fetch` URL, full `run_command`, and bounded `edit_file` diff
-- [ ] `extensions/vscode` `typecheck`, `test`, and `build` (`dist/extension.js` + `dist/webview.js`) all pass
+- [x] Zero `innerHTML` / `insertAdjacentHTML` in `extensions/vscode/src/webview/main.ts`
+- [x] Confirmation cards preserve full `web_search` query, full `web_fetch` URL, full `run_command`, and bounded `edit_file` diff
+- [x] `extensions/vscode` `typecheck`, `test`, and `build` (`dist/extension.js` + `dist/webview.js`) all pass

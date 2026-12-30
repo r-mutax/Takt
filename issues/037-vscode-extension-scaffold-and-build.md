@@ -1,6 +1,6 @@
 # Issue 037: VS Code Extension Scaffold, Manifest, `esbuild` & Vitest Plumbing
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: flash
 - **Depends On**: none
 
@@ -41,8 +41,8 @@ Create the isolated `extensions/vscode/` scaffold with its VS Code manifest (`en
 - **`extensions/vscode/.vscodeignore`**: excludes `src/`, `tests/`, `tsconfig.json`, `vitest.config.ts`, `esbuild.mjs`, `*.map`, `.env*`.
 
 ## Acceptance Criteria
-- [ ] `extensions/vscode/package.json` declares `engines.vscode: "^1.93.0"`, Activity Bar `takt.chatView`, SecretStorage commands, and zero API key settings
-- [ ] Root `package.json`, `tsconfig.json`, and `vitest.config.ts` remain untouched
-- [ ] `extensions/vscode/esbuild.mjs` targets CJS `node20` (`--external:vscode`) and browser IIFE `dist/webview.js`
-- [ ] `npm run typecheck` passes (root repo)
-- [ ] `npm test` passes (root repo)
+- [x] `extensions/vscode/package.json` declares `engines.vscode: "^1.93.0"`, Activity Bar `takt.chatView`, SecretStorage commands, and zero API key settings
+- [x] Root `package.json`, `tsconfig.json`, and `vitest.config.ts` remain untouched
+- [x] `extensions/vscode/esbuild.mjs` targets CJS `node20` (`--external:vscode`) and browser IIFE `dist/webview.js`
+- [x] `npm run typecheck` passes (root repo)
+- [x] `npm test` passes (root repo)

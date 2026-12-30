@@ -27,6 +27,13 @@ import {
   truncateOutput,
 } from './tools/index.js';
 import {
+  createWebFetchTool,
+} from './tools/web-fetch.js';
+import {
+  createNodeWebFetchTransport,
+  type WebFetchTransport,
+} from './tools/web-fetch-transport.js';
+import {
   createWebSearchTool,
   type WebSearchClient,
 } from './tools/web-search.js';
@@ -113,6 +120,7 @@ export interface CliIo {
   confirm?: ConfirmHandler;
   createLlmClient?: (config: TaktConfig) => LlmClient;
   createWebSearchClient?: (config: TaktConfig) => WebSearchClient;
+  createWebFetchTransport?: () => WebFetchTransport;
   promptLine?: (prompt: string) => Promise<string | null>;
   readStdin?: (maxBytes: number) => Promise<StdinReadResult>;
 }
@@ -142,11 +150,12 @@ export function formatHelpText(): string {
     '',
     'Options:',
     '  -p, --prompt <text>       Run a single prompt in one-shot mode and exit',
-    '  -m, --model <name>        Gemini model name (default: gemini-flash-latest)',
+    '  -m, --model <name>        Gemini model name (default: gemini-2.5-flash)',
     '  --mode <mode>             Execution mode: default, no-exec, readonly (default: default)',
     '  --preset <name>           System prompt preset (default: default)',
     '  --no-context              Disable AGENTS.md and skills discovery',
     '  --web-search              Enable opt-in web_search tool (with -y/--yes, auto-approves outbound Google Search queries without manual review)',
+    '  --web-fetch               Enable opt-in web_fetch tool (with -y/--yes, auto-approves outbound URL fetches without manual URL review)',
     '  --max-steps <n>           Maximum tool-calling steps per turn (default: 10)',
     '  --token-budget <n>        Session token budget limit (default: 50000)',
     '  --max-output-chars <n>    Max tool output chars before truncation (default: 8000)',
@@ -861,6 +870,12 @@ export async function runCli(argv: string[], io?: CliIo): Promise<number> {
             model: config.model,
           });
       tools.push(createWebSearchTool(webSearchClient));
+    }
+    if (config.webFetch) {
+      const webFetchTransport = io?.createWebFetchTransport
+        ? io.createWebFetchTransport()
+        : createNodeWebFetchTransport();
+      tools.push(createWebFetchTool(webFetchTransport));
     }
     const registry = new ToolRegistry(
       tools,

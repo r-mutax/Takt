@@ -1,6 +1,6 @@
 # Issue 039: Extension Host Activation, `SecretStorage`, Webview Provider & Status Bar
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: flash
 - **Depends On**: 038
 

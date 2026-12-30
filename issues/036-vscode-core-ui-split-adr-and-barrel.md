@@ -1,6 +1,6 @@
 # Issue 036: Core/UI Split ADR & Public Core Barrel (`src/core-api.ts`)
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: flash
 - **Depends On**: 031, 035
 

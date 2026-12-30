@@ -13,6 +13,7 @@ const MAX_DIFF_SIDE_LINES = 10;
 const DIFF_TRUNCATED_SUFFIX = '... [truncated]';
 const COMMAND_LABEL = 'command: ';
 const QUERY_LABEL = 'query:   ';
+const URL_LABEL = 'url:     ';
 
 export interface StartupBannerParams {
   version: string;
@@ -294,6 +295,7 @@ export function formatToolResult(
  * - `edit_file`: displays sanitized `path`, line delta, `replaceAll` warning, and bounded sanitized mini-diff.
  * - `run_command`: renders the complete sanitized command wrapped cleanly to `columns`.
  * - `web_search`: renders the complete sanitized query wrapped cleanly to `columns`.
+ * - `web_fetch`: renders the complete sanitized URL wrapped cleanly to `columns` (and `maxChars` if provided).
  */
 export function formatConfirmCard(
   toolName: string,
@@ -358,6 +360,12 @@ export function formatConfirmCard(
     }
   } else if (toolName === 'web_search' && typeof args.query === 'string') {
     appendWrappedField(bodyLines, QUERY_LABEL, args.query, caps);
+  } else if (toolName === 'web_fetch' && typeof args.url === 'string') {
+    appendWrappedField(bodyLines, URL_LABEL, args.url, caps);
+
+    if (typeof args.maxChars === 'number' && Number.isFinite(args.maxChars)) {
+      bodyLines.push(`maxChars: ${args.maxChars}`);
+    }
   } else {
     bodyLines.push(`args:    ${formatCompactArgs(toolName, args)}`);
   }

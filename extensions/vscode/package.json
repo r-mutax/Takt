@@ -1,0 +1,119 @@
+{
+  "name": "takt-vscode",
+  "displayName": "Takt",
+  "description": "Minimal, token-efficient Gemini coding agent sidebar for VS Code",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "vscode": "^1.93.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node esbuild.mjs",
+    "test": "vitest run"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "takt",
+          "title": "Takt",
+          "icon": "media/takt-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "takt": [
+        {
+          "id": "takt.chatView",
+          "name": "Takt Chat",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "takt.setApiKey",
+        "title": "Takt: Set Gemini API Key"
+      },
+      {
+        "command": "takt.clearApiKey",
+        "title": "Takt: Clear Gemini API Key"
+      },
+      {
+        "command": "takt.focusChat",
+        "title": "Takt: Focus Chat"
+      }
+    ],
+    "configuration": {
+      "title": "Takt",
+      "properties": {
+        "takt.model": {
+          "type": "string",
+          "default": "gemini-2.5-flash",
+          "description": "Gemini model identifier used by Takt."
+        },
+        "takt.mode": {
+          "type": "string",
+          "enum": [
+            "default",
+            "no-exec",
+            "readonly"
+          ],
+          "default": "default",
+          "description": "Execution mode controlling tool permissions."
+        },
+        "takt.preset": {
+          "type": "string",
+          "default": "default",
+          "description": "System prompt preset name (e.g. default, review, explain, or custom preset)."
+        },
+        "takt.tokenBudget": {
+          "type": "number",
+          "default": 50000,
+          "minimum": 1000,
+          "description": "Session token budget before warning and compaction prompts."
+        },
+        "takt.maxSteps": {
+          "type": "number",
+          "default": 10,
+          "minimum": 1,
+          "description": "Maximum agent loop steps per turn."
+        },
+        "takt.maxOutputChars": {
+          "type": "number",
+          "default": 8000,
+          "minimum": 500,
+          "description": "Maximum character length for tool output."
+        },
+        "takt.noContext": {
+          "type": "boolean",
+          "default": false,
+          "description": "Disable loading project/user context files and skills."
+        },
+        "takt.enableWebSearch": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable the web_search tool."
+        },
+        "takt.enableWebFetch": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable the web_fetch tool."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/vscode": "^1.93.0",
+    "esbuild": "^0.28.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

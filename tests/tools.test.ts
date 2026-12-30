@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   ToolRegistry,
   createDefaultTools,
+  createGlobTool,
   createGrepTool,
   editFileTool,
+  globTool,
   grepTool,
   listFilesTool,
   readFileTool,
@@ -102,11 +104,14 @@ describe('ToolRegistry', () => {
       'edit_file',
       'run_command',
       'grep',
+      'glob',
     ]);
     expect(registry.get('read_file')).toBe(readFileTool);
     expect(registry.get('edit_file')).toBe(editFileTool);
     expect(registry.get('grep')).toBe(grepTool);
+    expect(registry.get('glob')).toBe(globTool);
     expect(typeof createGrepTool).toBe('function');
+    expect(typeof createGlobTool).toBe('function');
     expect(registry.get('nonexistent')).toBeUndefined();
   });
 
@@ -210,6 +215,7 @@ describe('ToolRegistry', () => {
     expect(writeFileTool.capability).toBe('write');
     expect(editFileTool.capability).toBe('write');
     expect(grepTool.capability).toBe('read');
+    expect(globTool.capability).toBe('read');
     expect(runCommandTool.capability).toBe('exec');
   });
 
@@ -270,6 +276,7 @@ describe('ToolRegistry', () => {
         'write_file',
         'edit_file',
         'grep',
+        'glob',
         'fetch_data',
       ]);
 
@@ -311,6 +318,7 @@ describe('ToolRegistry', () => {
         'list_files',
         'read_file',
         'grep',
+        'glob',
       ]);
 
       const blockedWrite = await registry.execute(
@@ -353,6 +361,7 @@ describe('ToolRegistry', () => {
         'edit_file',
         'run_command',
         'grep',
+        'glob',
         'fetch_data',
       ]);
       const allowedWriteAfterReset = await registry.execute(

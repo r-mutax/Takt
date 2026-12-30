@@ -322,6 +322,86 @@ describe('UI renderer', () => {
     expect(nonStringFallback).toContain('| args:    {"query":123,"note":"badval"}');
   });
 
+  it('renders complete sanitized web_fetch URL confirm cards without 120-char truncation', () => {
+    const tailMarker = 'TAIL_CHECK_PARAM=keep_me';
+    const rawUrl = `https://docs.example.com/api/v2/reference/${'segment/'.repeat(24)}?token=${tailMarker}`;
+    expect(rawUrl.length).toBeGreaterThan(240);
+
+    const caps60: TerminalCapabilities = { ...TTY_CAPS, columns: 60 };
+    const ttyCard = formatConfirmCard(
+      'web_fetch',
+      { url: rawUrl, maxChars: 1500 },
+      caps60,
+    );
+
+    expect(ttyCard).toContain('CONFIRM: web_fetch');
+    expect(ttyCard).toContain('┃');
+    expect(ttyCard).toContain('maxChars: 1500');
+    const visibleLines = ttyCard
+      .trimEnd()
+      .split('\n')
+      .map((line) => line.replace(/\x1b\[[0-9;]*m/g, ''));
+    for (const visible of visibleLines) {
+      expect(visible.length).toBeLessThanOrEqual(60);
+    }
+    const reconstructedTty = visibleLines
+      .filter((line) => !line.includes('CONFIRM:') && !line.includes('maxChars:'))
+      .map((line) => line.replace(/^\s*┃\s(?:url:\s{5}|\s{9})/, ''))
+      .join('');
+    expect(reconstructedTty).toBe(rawUrl);
+    expect(reconstructedTty).toContain(tailMarker);
+
+    // Sanitizes ANSI/OSC/CR/control characters while preserving logical lines
+    const injectedUrl =
+      'https://example.com/\x1b[31msecret\x1b[0m\r\n\x1b]0;spoof\x07path\rnext\x07end';
+    const sanitizedCard = formatConfirmCard(
+      'web_fetch',
+      { url: injectedUrl },
+      TTY_CAPS,
+    );
+    expect(sanitizedCard).not.toContain('\r');
+    expect(sanitizedCard).not.toContain('\x07');
+    expect(sanitizedCard).not.toContain('\x1b[31m');
+    expect(sanitizedCard).not.toContain('spoof');
+    expect(sanitizedCard).not.toContain('maxChars:');
+    const sanitizedVisible = sanitizedCard.replace(/\x1b\[[0-9;]*m/g, '');
+    expect(sanitizedVisible).toContain('url:     https://example.com/secret');
+    expect(sanitizedVisible).toContain('┃          path');
+    expect(sanitizedVisible).toContain('┃          next end');
+
+    // Plain-text mode wraps cleanly with '|' left bar and preserves full tail
+    const plainCard = formatConfirmCard(
+      'web_fetch',
+      { url: rawUrl },
+      PLAIN_CAPS,
+    );
+    expect(plainCard).not.toMatch(ANSI_RE);
+    expect(plainCard).toContain('| ! CONFIRM: web_fetch');
+    expect(plainCard).toContain('| url:     ');
+    const plainReconstructed = plainCard
+      .trimEnd()
+      .split('\n')
+      .filter((line) => !line.includes('CONFIRM:'))
+      .map((line) => line.replace(/^\|\s(?:url:\s{5}|\s{9})/, ''))
+      .join('');
+    expect(plainReconstructed).toBe(rawUrl);
+    expect(plainReconstructed).toContain(tailMarker);
+    for (const line of plainCard.trimEnd().split('\n')) {
+      expect(line.startsWith('| ')).toBe(true);
+      expect(line.length).toBeLessThanOrEqual(PLAIN_CAPS.columns);
+    }
+
+    // Non-string args.url falls back to generic sanitized compact args
+    const nonStringFallback = formatConfirmCard(
+      'web_fetch',
+      { url: 123, note: 'bad\x1b[31mval' },
+      PLAIN_CAPS,
+    );
+    expect(nonStringFallback).not.toMatch(ANSI_RE);
+    expect(nonStringFallback).toContain('| ! CONFIRM: web_fetch');
+    expect(nonStringFallback).toContain('| args:    {"url":123,"note":"badval"}');
+  });
+
   it('renders sanitized bounded mini-diff confirm cards for edit_file', () => {
     const ttyCard = formatConfirmCard(
       'edit_file',

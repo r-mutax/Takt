@@ -1,6 +1,6 @@
 # Issue 034: Config `--web-fetch` Flag Support
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: flash
 - **Depends On**: none
 
@@ -28,6 +28,6 @@ Add opt-in `webFetch: boolean` (`--web-fetch`, default `false`) configuration su
 - Update default config assertions and add `--web-fetch` unit tests in `tests/config.test.ts`.
 
 ## Acceptance Criteria
-- [ ] `TaktConfig.webFetch` defaults to `false` and is enabled by `--web-fetch`
-- [ ] `npm run typecheck` passes
-- [ ] `npm test` passes
+- [x] `TaktConfig.webFetch` defaults to `false` and is enabled by `--web-fetch`
+- [x] `npm run typecheck` passes
+- [x] `npm test` passes

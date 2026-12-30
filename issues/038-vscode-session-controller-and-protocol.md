@@ -1,6 +1,6 @@
 # Issue 038: Pure DI `TaktSessionController`, Runtime Protocol Guards & Workspace Guard
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: inherit
 - **Depends On**: 036, 037
 

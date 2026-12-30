@@ -35,8 +35,9 @@ flowchart TD
 
 | Module | Responsibility |
 | :--- | :--- |
+| `src/core-api.ts` | Terminal-free public Core barrel for non-CLI hosts (exports `AgentLoop`, tools, LLM/search clients, context/preset helpers, and shared contracts; see [ADR 0001](./adr/0001-vscode-core-ui-split.md)). |
 | `src/types.ts` | Provider-agnostic contracts (`LlmClient`, `ConversationMessage`, `Tool`, `ToolResult`, `ConfirmHandler`, `TaktConfig`, `TokenUsage`). |
-| `src/config.ts` | Resolves `TaktConfig` with precedence: CLI flags > `process.env` > `.env` > defaults (`gemini-flash-latest`, `maxSteps=10`, `tokenBudget=50000`, `maxOutputChars=8000`). |
+| `src/config.ts` | Resolves `TaktConfig` with precedence: CLI flags > `process.env` > `.env` > defaults (`gemini-2.5-flash`, `maxSteps=10`, `tokenBudget=50000`, `maxOutputChars=8000`). |
 | `src/cli.ts` | Parses CLI options, handles one-shot (`-p`) and interactive REPL (`/help`, `/usage`, `/clear`, `/exit`, `/quit`), wires DI dependencies, and renders tool/confirmation prompts. |
 | `src/core/agent-loop.ts` | Runs the ReAct tool-calling loop with step/budget guards, confirmation checks, history rollback on errors, and UI observability callbacks. |
 | `src/core/token-tracker.ts` | Accumulates `promptTokens`, `candidatesTokens`, and `totalTokens` per turn and per session, and checks budget exhaustion (`cumulative.totalTokens >= budget`). |
@@ -60,7 +61,7 @@ flowchart TD
 4. **Error rollback**: Any thrown error inside `runTurn` resets `this._history.length = historyStart`, preventing partial or malformed turns from corrupting subsequent Gemini API history.
 
 ### Token-Saving Mechanisms
-- **Default Model**: `gemini-flash-latest` (overridable via `TAKT_MODEL` or `-m/--model`).
+- **Default Model**: `gemini-2.5-flash` (overridable via `TAKT_MODEL` or `-m/--model`).
 - **Tool Output Truncation**: `ToolRegistry` calls `truncateOutput(output, maxOutputChars)` (default `8000`). When exceeded, it preserves the first **60%** and last **25%** of `maxOutputChars` and inserts `\n... [truncated N chars to save tokens] ...\n`.
 - **Loop Brakes**: `maxSteps` (default `10`) caps LLM round-trips per turn; `tokenBudget` (default `50000`) caps cumulative session tokens.
 - **Concise System Prompt**: `DEFAULT_SYSTEM_INSTRUCTION` stays under 250 tokens and instructs the model to read only required files, inspect relevant sections, avoid redundant tool calls, and keep replies concise.
@@ -83,9 +84,10 @@ flowchart TD
 ## 5. Extensibility Notes
 
 - **Alternative Frontends (e.g., VS Code Extension)**:
+  - The terminal-free core boundary is codified in [ADR 0001](./adr/0001-vscode-core-ui-split.md) and exposed via `src/core-api.ts` (explicitly excluding `src/config.ts`, `src/cli.ts`, `src/ui/*`, and `node:readline`).
   - `AgentLoop` depends only on `types.ts`, `ToolRegistry`, and `TokenTracker`—zero terminal or `process.stdin`/`process.stdout` assumptions.
-  - A future VS Code adapter can reuse `AgentLoop`, `ToolRegistry`, and `TokenTracker` directly by supplying:
-    - `ConfirmHandler`: VS Code modal/quick-pick approval instead of readline `[y/N]`.
+  - A VS Code adapter imports `src/core-api.ts` directly (bundled as CJS via `esbuild` in `extensions/vscode/`) and supplies:
+    - `ConfirmHandler`: VS Code inline webview / quick-pick approval instead of readline `[y/N]`.
     - `AgentLoopCallbacks` (`onToolCall`, `onToolResult`): status bar, tree view, or webview progress events.
     - `LlmClient`: either `GeminiLlmClient` (backed by VS Code SecretStorage) or a custom provider implementation.
 - **Adding New Tools**:

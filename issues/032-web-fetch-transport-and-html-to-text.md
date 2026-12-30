@@ -1,6 +1,6 @@
 # Issue 032: SSRF-Safe HTTP/HTTPS Transport & Deterministic HTML-to-Text Extractor
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: inherit
 - **Depends On**: none
 
@@ -37,8 +37,8 @@ Implement a zero-dependency SSRF-hardened `node:http`/`node:https` transport (DN
 - Add comprehensive 100% offline tests in `tests/web-fetch-transport.test.ts` and `tests/html-to-text.test.ts` (zero real network calls).
 
 ## Acceptance Criteria
-- [ ] `net.BlockList` blocks all specified IPv4/IPv6/mapped/NAT64/6to4/Teredo/zone-ID/`localhost`/non-80-443 vectors
-- [ ] DNS pinning uses `{ all: true }` + `autoSelectFamily: false`; cumulative timeout & `https->http` downgrade blocking verified offline
-- [ ] `512 KiB` truncate-and-parse handles multibyte UTF-8 boundaries cleanly; `htmlToText` handles unclosed tags & single-pass entity decoding without double-unescaping
-- [ ] `npm run typecheck` passes
-- [ ] `npm test` passes
+- [x] `net.BlockList` blocks all specified IPv4/IPv6/mapped/NAT64/6to4/Teredo/zone-ID/`localhost`/non-80-443 vectors
+- [x] DNS pinning uses `{ all: true }` + `autoSelectFamily: false`; cumulative timeout & `https->http` downgrade blocking verified offline
+- [x] `512 KiB` truncate-and-parse handles multibyte UTF-8 boundaries cleanly; `htmlToText` handles unclosed tags & single-pass entity decoding without double-unescaping
+- [x] `npm run typecheck` passes
+- [x] `npm test` passes

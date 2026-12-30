@@ -9,5 +9,6 @@ Two-stage learning capture workflow for Takt:
 
 <!-- Example: - [ ] 2026-01-01 [tools] Always validate workspace bounds before spawning commands -->
 - [ ] 2026-12-30 [security] Never call `.test()` or `.exec()` on a shared `/g` or `/y` RegExp in validators; use a non-global regex for boolean checks so `lastIndex` state cannot bypass subsequent inputs.
+- [ ] 2026-12-30 [tools] In Node.js HTTP stream handlers, attach `res.on('error', ...)` immediately upon receiving `IncomingMessage` before any early `res.resume()`/`res.destroy()` teardown branches to prevent unhandled stream error events.
 
 ## Promoted / Archived

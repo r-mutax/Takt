@@ -1,0 +1,588 @@
+:root {
+  box-sizing: border-box;
+  font-family: var(--vscode-font-family, sans-serif);
+  font-size: var(--vscode-font-size, 13px);
+  color: var(--vscode-foreground, #cccccc);
+  background-color: var(--vscode-sideBar-background, transparent);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: inherit;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+#app {
+  height: 100%;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.takt-mono {
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+
+.takt-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Header */
+.takt-header {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.takt-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.takt-workspace {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.takt-workspace-blocked {
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.takt-model-badge {
+  font-size: 0.85em;
+  background-color: var(--vscode-badge-background, rgba(128, 128, 128, 0.2));
+  color: var(--vscode-badge-foreground, var(--vscode-descriptionForeground, #999999));
+  padding: 1px 6px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.takt-budget-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.takt-budget-label {
+  font-size: 0.85em;
+  color: var(--vscode-descriptionForeground, #999999);
+}
+
+.takt-budget-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 3px;
+  background-color: rgba(128, 128, 128, 0.22);
+  overflow: hidden;
+}
+
+.takt-budget-fill {
+  height: 100%;
+  width: 0%;
+  background-color: var(--vscode-progressBar-background, #0e70c0);
+  transition: width 0.15s ease-out;
+}
+
+.takt-budget-fill.over-budget {
+  background-color: var(--vscode-editorError-foreground, #f14c4c);
+}
+
+.takt-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.takt-select-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 88px;
+}
+
+.takt-control-label {
+  font-size: 0.8em;
+  color: var(--vscode-descriptionForeground, #999999);
+}
+
+.takt-select {
+  width: 100%;
+  padding: 3px 6px;
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-input-border, rgba(128, 128, 128, 0.4)));
+  background-color: var(--vscode-dropdown-background, var(--vscode-input-background, #252526));
+  color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground, inherit));
+  border-radius: 3px;
+  font-size: 0.9em;
+}
+
+.takt-select:focus {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+}
+
+.takt-header-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* Buttons */
+.takt-btn {
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 4px 8px;
+  font-family: inherit;
+  font-size: 0.9em;
+  cursor: pointer;
+}
+
+.takt-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.takt-btn:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: 1px;
+}
+
+.takt-btn-primary {
+  background-color: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #ffffff);
+}
+
+.takt-btn-primary:hover:not(:disabled) {
+  background-color: var(--vscode-button-hoverBackground, #1177bb);
+}
+
+.takt-btn-secondary {
+  background-color: var(--vscode-button-secondaryBackground, #3a3d41);
+  color: var(--vscode-button-secondaryForeground, #ffffff);
+}
+
+.takt-btn-secondary:hover:not(:disabled) {
+  background-color: var(--vscode-button-secondaryHoverBackground, #45494e);
+}
+
+.takt-btn-danger {
+  background-color: var(--vscode-inputValidation-errorBackground, #5a1d1d);
+  border-color: var(--vscode-inputValidation-errorBorder, #be1100);
+  color: var(--vscode-foreground, #ffffff);
+}
+
+/* Banners */
+.takt-banner-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 10px;
+  flex-shrink: 0;
+}
+
+.takt-banner {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 3px;
+  font-size: 0.9em;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.takt-banner-warning {
+  background-color: var(--vscode-inputValidation-warningBackground, rgba(204, 167, 0, 0.14));
+  border: 1px solid var(--vscode-inputValidation-warningBorder, #cca700);
+}
+
+.takt-banner-error {
+  background-color: var(--vscode-inputValidation-errorBackground, rgba(241, 76, 76, 0.14));
+  border: 1px solid var(--vscode-inputValidation-errorBorder, #f14c4c);
+}
+
+/* Timeline */
+.takt-timeline {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.takt-empty-state {
+  margin: auto 0;
+  text-align: center;
+  color: var(--vscode-descriptionForeground, #999999);
+  padding: 16px 8px;
+}
+
+.takt-msg {
+  border-radius: 5px;
+  padding: 8px 10px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+  overflow-wrap: anywhere;
+}
+
+.takt-msg-user {
+  background-color: var(--vscode-editor-inactiveSelectionBackground, rgba(128, 128, 128, 0.14));
+}
+
+.takt-msg-assistant {
+  background-color: var(--vscode-editor-background, rgba(0, 0, 0, 0.12));
+}
+
+.takt-msg-role {
+  font-size: 0.8em;
+  font-weight: 600;
+  color: var(--vscode-descriptionForeground, #999999);
+  margin-bottom: 4px;
+}
+
+.takt-msg-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.takt-paragraph {
+  margin: 0;
+  white-space: pre-wrap;
+  line-height: 1.45;
+}
+
+.takt-code-block {
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.3));
+  border-radius: 4px;
+  overflow: hidden;
+  background-color: var(--vscode-textCodeBlock-background, rgba(0, 0, 0, 0.22));
+}
+
+.takt-code-lang {
+  font-size: 0.78em;
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+  color: var(--vscode-descriptionForeground, #999999);
+}
+
+.takt-code-pre {
+  margin: 0;
+  padding: 8px;
+  overflow-x: auto;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.9em;
+  line-height: 1.4;
+}
+
+.takt-msg-meta {
+  margin-top: 6px;
+  font-size: 0.8em;
+  color: var(--vscode-descriptionForeground, #999999);
+}
+
+/* Tool items */
+.takt-tool-item {
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+  border-radius: 4px;
+  background-color: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.08));
+  font-size: 0.9em;
+}
+
+.takt-tool-summary {
+  padding: 5px 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+}
+
+.takt-tool-badge {
+  font-size: 0.75em;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background-color: rgba(128, 128, 128, 0.24);
+  flex-shrink: 0;
+}
+
+.takt-tool-badge.ok {
+  color: var(--vscode-testing-iconPassed, #73c991);
+}
+
+.takt-tool-badge.err {
+  color: var(--vscode-editorError-foreground, #f14c4c);
+}
+
+.takt-tool-name {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.takt-tool-preview {
+  color: var(--vscode-descriptionForeground, #999999);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.takt-tool-truncated {
+  margin-left: auto;
+  font-size: 0.8em;
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.takt-tool-output {
+  margin: 0;
+  padding: 8px;
+  border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.88em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* Notices */
+.takt-notice {
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 0.9em;
+  border-left: 3px solid var(--vscode-panel-border, #888888);
+  background-color: rgba(128, 128, 128, 0.1);
+  overflow-wrap: anywhere;
+}
+
+.takt-notice-warning {
+  border-left-color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.takt-notice-error {
+  border-left-color: var(--vscode-editorError-foreground, #f14c4c);
+}
+
+/* Step Status */
+.takt-step-status {
+  padding: 4px 10px;
+  font-size: 0.85em;
+  color: var(--vscode-descriptionForeground, #999999);
+  border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+  flex-shrink: 0;
+}
+
+/* Danger Confirmation Cards */
+.takt-confirmations {
+  max-height: 44%;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.3));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.takt-confirm-card {
+  border: 1px solid var(--vscode-inputValidation-warningBorder, #cca700);
+  background-color: var(--vscode-editor-background, rgba(0, 0, 0, 0.18));
+  border-radius: 5px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.takt-confirm-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.takt-confirm-badge {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.8em;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background-color: rgba(204, 167, 0, 0.2);
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.takt-confirm-title {
+  font-weight: 600;
+}
+
+.takt-confirm-warning {
+  padding: 4px 6px;
+  border-radius: 3px;
+  font-size: 0.88em;
+  background-color: var(--vscode-inputValidation-warningBackground, rgba(204, 167, 0, 0.14));
+  border: 1px solid var(--vscode-inputValidation-warningBorder, #cca700);
+}
+
+.takt-confirm-details {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.takt-confirm-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.takt-confirm-dt {
+  font-size: 0.8em;
+  color: var(--vscode-descriptionForeground, #999999);
+}
+
+.takt-confirm-dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.takt-confirm-code-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.takt-confirm-command {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+  background-color: var(--vscode-textCodeBlock-background, rgba(0, 0, 0, 0.24));
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.9em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.takt-confirm-diff {
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+  border-radius: 3px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.86em;
+  overflow-x: auto;
+}
+
+.takt-diff-line {
+  display: flex;
+  gap: 6px;
+  padding: 1px 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.takt-diff-removed {
+  background-color: var(--vscode-diffEditor-removedTextBackground, rgba(255, 0, 0, 0.16));
+}
+
+.takt-diff-added {
+  background-color: var(--vscode-diffEditor-insertedTextBackground, rgba(0, 200, 83, 0.16));
+}
+
+.takt-diff-meta {
+  color: var(--vscode-descriptionForeground, #999999);
+  font-style: italic;
+}
+
+.takt-diff-prefix {
+  flex-shrink: 0;
+  user-select: none;
+  font-weight: 600;
+}
+
+.takt-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+/* Composer */
+.takt-composer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.takt-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 54px;
+  max-height: 180px;
+  padding: 6px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.4));
+  background-color: var(--vscode-input-background, #252526);
+  color: var(--vscode-input-foreground, inherit);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.4;
+}
+
+.takt-input:focus {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+}
+
+.takt-composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.takt-composer-hint {
+  font-size: 0.8em;
+  color: var(--vscode-descriptionForeground, #999999);
+}
+
+.takt-hint-error {
+  color: var(--vscode-editorError-foreground, #f14c4c);
+}
+
+.takt-composer-buttons {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* High contrast theme adjustments */
+body.vscode-high-contrast .takt-msg,
+body.vscode-high-contrast .takt-tool-item,
+body.vscode-high-contrast .takt-confirm-card,
+body.vscode-high-contrast .takt-btn {
+  border-width: 1px;
+  border-style: solid;
+}

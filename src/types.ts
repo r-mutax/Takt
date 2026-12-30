@@ -133,6 +133,7 @@ export interface TaktConfig {
   preset: string;
   noContext: boolean;
   webSearch: boolean;
+  webFetch: boolean;
   prompt?: string;
   showHelp: boolean;
   noColor: boolean;

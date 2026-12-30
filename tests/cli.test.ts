@@ -18,6 +18,7 @@ import { getPackageVersion } from '../src/config.js';
 import { AgentLoop } from '../src/core/agent-loop.js';
 import { TokenTracker } from '../src/core/token-tracker.js';
 import { createDefaultTools, ToolRegistry } from '../src/tools/index.js';
+import type { WebFetchTransport } from '../src/tools/web-fetch-transport.js';
 import type { WebSearchClient } from '../src/tools/web-search.js';
 import type { LlmClient, LlmGenerateParams, LlmResponse } from '../src/types.js';
 
@@ -68,11 +69,14 @@ describe('formatHelpText', () => {
     expect(help).toContain('takt');
     expect(help).toContain('-p, --prompt');
     expect(help).toContain('-m, --model');
+    expect(help).toContain('gemini-2.5-flash');
     expect(help).toContain('--mode');
     expect(help).toContain('--preset');
     expect(help).toContain('--no-context');
     expect(help).toContain('--web-search');
     expect(help).toContain('auto-approves outbound Google Search queries');
+    expect(help).toContain('--web-fetch');
+    expect(help).toContain('auto-approves outbound URL fetches');
     expect(help).toContain('--max-steps');
     expect(help).toContain('--token-budget');
     expect(help).toContain('--max-output-chars');
@@ -1049,7 +1053,7 @@ describe('runCli', () => {
     expect(stderr).toBe('');
     expect(confirmCalls).toBe(0);
     const exposedTools = calls[0]?.tools.map((t) => t.name) ?? [];
-    expect(exposedTools).toEqual(['list_files', 'read_file', 'grep']);
+    expect(exposedTools).toEqual(['list_files', 'read_file', 'grep', 'glob']);
     expect(stdout).toContain(
       '[tool] write_file -> error: Error: Tool "write_file" (capability: write) is disabled in "readonly" mode.',
     );
@@ -1127,6 +1131,7 @@ describe('runCli', () => {
       'list_files',
       'read_file',
       'grep',
+      'glob',
     ]);
     expect(calls[1]?.tools.map((t) => t.name)).toEqual([
       'list_files',
@@ -1135,6 +1140,7 @@ describe('runCli', () => {
       'edit_file',
       'run_command',
       'grep',
+      'glob',
     ]);
   });
 });
@@ -1907,6 +1913,7 @@ describe('runCli --web-search wiring', () => {
       'list_files',
       'read_file',
       'grep',
+      'glob',
     ]);
     expect(stdout).toContain(
       '[tool] web_search -> error: Error: Tool "web_search" (capability: network) is disabled in "readonly" mode.',
@@ -1971,6 +1978,246 @@ describe('runCli --web-search wiring', () => {
     expect(stdout).toContain('[tool] web_search -> error: User denied');
     expect(stdout).toContain('Cannot search without confirmation in non-TTY mode.');
     expect(stderr).toContain('Tool "web_search" requires confirmation');
+    expect(stderr).toContain('-y/--yes');
+  });
+});
+
+describe('runCli --web-fetch wiring', () => {
+  it('omits web_fetch by default and does not invoke createWebFetchTransport', async () => {
+    const cwd = createTempDir();
+    let webFetchFactoryCalls = 0;
+    const { client, calls } = createMockLlm([
+      {
+        text: 'Default tools only.',
+        functionCalls: [],
+        usage: { promptTokens: 20, candidatesTokens: 5, totalTokens: 25 },
+      },
+    ]);
+
+    let stdout = '';
+    const code = await runCli(['-p', 'hello'], {
+      env: { GEMINI_API_KEY: 'test-key' },
+      cwd,
+      stdout: (s) => {
+        stdout += s;
+      },
+      stderr: () => {},
+      createLlmClient: () => client,
+      createWebFetchTransport: () => {
+        webFetchFactoryCalls++;
+        return {
+          async fetch() {
+            throw new Error('Should not be called');
+          },
+        };
+      },
+    });
+
+    expect(code).toBe(0);
+    expect(webFetchFactoryCalls).toBe(0);
+    expect(calls[0]?.tools.map((t) => t.name)).not.toContain('web_fetch');
+    expect(stdout).toContain('Default tools only.');
+  });
+
+  it('registers web_fetch with --web-fetch, shows full URL in confirm card, and executes offline transport', async () => {
+    const cwd = createTempDir();
+    const longUrl =
+      'https://docs.example.com/reference/v2/modules/typescript-esm-guide/sections/' +
+      'configuration-and-troubleshooting/details?tab=node24&filter=strict-mode-1234567890-tail';
+    expect(longUrl.length).toBeGreaterThan(150);
+
+    const { client, calls } = createMockLlm([
+      {
+        text: '',
+        functionCalls: [
+          {
+            type: 'function_call',
+            name: 'web_fetch',
+            args: { url: longUrl, maxChars: 500 },
+          },
+        ],
+        usage: { promptTokens: 50, candidatesTokens: 15, totalTokens: 65 },
+      },
+      {
+        text: 'Fetched documentation summary.',
+        functionCalls: [],
+        usage: { promptTokens: 90, candidatesTokens: 25, totalTokens: 115 },
+      },
+    ]);
+
+    const fetchedUrls: string[] = [];
+    const mockTransport: WebFetchTransport = {
+      async fetch(params) {
+        fetchedUrls.push(params.url);
+        return {
+          finalUrl: params.url,
+          status: 200,
+          contentType: 'text/html',
+          body: '<h1>Guide</h1><p>Use ESM .js extensions.</p>',
+          truncatedBytes: false,
+        };
+      },
+    };
+
+    const prompts: string[] = [];
+    let stdout = '';
+    const code = await runCli(['--web-fetch', '-p', 'read docs'], {
+      env: { GEMINI_API_KEY: 'test-key' },
+      cwd,
+      columns: 240,
+      stdout: (s) => {
+        stdout += s;
+      },
+      stderr: () => {},
+      createLlmClient: () => client,
+      createWebFetchTransport: () => mockTransport,
+      promptLine: async (prompt) => {
+        prompts.push(prompt);
+        return 'y';
+      },
+    });
+
+    expect(code).toBe(0);
+    expect(calls[0]?.tools.map((t) => t.name)).toContain('web_fetch');
+    expect(prompts).toEqual(['[confirm] Approve web_fetch? [y/N]: ']);
+    expect(stdout).toContain('| ! CONFIRM: web_fetch');
+    const confirmUrlText = stdout
+      .split('\n')
+      .filter((line) => line.startsWith('| url:') || line.startsWith('|          '))
+      .map((line) => line.replace(/^\| (?:url:\s+| {9})/, ''))
+      .join('');
+    expect(confirmUrlText).toBe(longUrl);
+    expect(stdout).toContain('| maxChars: 500');
+    expect(fetchedUrls).toEqual([longUrl]);
+    expect(stdout).toContain('[tool] web_fetch -> ok:');
+    expect(stdout).toContain('Fetched documentation summary.');
+  });
+
+  it('blocks web_fetch in --mode readonly --web-fetch even with --yes', async () => {
+    const cwd = createTempDir();
+    let fetchCalls = 0;
+    const { client, calls } = createMockLlm([
+      {
+        text: '',
+        functionCalls: [
+          {
+            type: 'function_call',
+            name: 'web_fetch',
+            args: { url: 'https://example.com/' },
+          },
+        ],
+        usage: { promptTokens: 40, candidatesTokens: 10, totalTokens: 50 },
+      },
+      {
+        text: 'Web fetch is disabled in readonly mode.',
+        functionCalls: [],
+        usage: { promptTokens: 60, candidatesTokens: 10, totalTokens: 70 },
+      },
+    ]);
+
+    let stdout = '';
+    let stderr = '';
+    const code = await runCli(
+      ['--mode', 'readonly', '--web-fetch', '--yes', '-p', 'fetch page'],
+      {
+        env: { GEMINI_API_KEY: 'test-key' },
+        cwd,
+        stdout: (s) => {
+          stdout += s;
+        },
+        stderr: (s) => {
+          stderr += s;
+        },
+        createLlmClient: () => client,
+        createWebFetchTransport: () => ({
+          async fetch() {
+            fetchCalls++;
+            return {
+              finalUrl: 'https://example.com/',
+              status: 200,
+              contentType: 'text/plain',
+              body: 'never',
+              truncatedBytes: false,
+            };
+          },
+        }),
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(stderr).toBe('');
+    expect(fetchCalls).toBe(0);
+    expect(calls[0]?.tools.map((t) => t.name)).toEqual([
+      'list_files',
+      'read_file',
+      'grep',
+      'glob',
+    ]);
+    expect(stdout).toContain(
+      '[tool] web_fetch -> error: Error: Tool "web_fetch" (capability: network) is disabled in "readonly" mode.',
+    );
+    expect(stdout).toContain('Web fetch is disabled in readonly mode.');
+  });
+
+  it('fails closed on non-TTY piped confirmation for web_fetch without -y', async () => {
+    const cwd = createTempDir();
+    let fetchCalls = 0;
+    const { client } = createMockLlm([
+      {
+        text: '',
+        functionCalls: [
+          {
+            type: 'function_call',
+            name: 'web_fetch',
+            args: { url: 'https://example.com/' },
+          },
+        ],
+        usage: { promptTokens: 40, candidatesTokens: 10, totalTokens: 50 },
+      },
+      {
+        text: 'Cannot fetch without confirmation in non-TTY mode.',
+        functionCalls: [],
+        usage: { promptTokens: 60, candidatesTokens: 10, totalTokens: 70 },
+      },
+    ]);
+
+    let stdout = '';
+    let stderr = '';
+    const code = await runCli(['--web-fetch', '-p', 'fetch piped'], {
+      env: { GEMINI_API_KEY: 'test-key' },
+      cwd,
+      stdinIsTTY: false,
+      stdout: (s) => {
+        stdout += s;
+      },
+      stderr: (s) => {
+        stderr += s;
+      },
+      readStdin: async () => ({
+        text: 'stdin payload',
+        bytesTruncated: false,
+      }),
+      createLlmClient: () => client,
+      createWebFetchTransport: () => ({
+        async fetch() {
+          fetchCalls++;
+          return {
+            finalUrl: 'https://example.com/',
+            status: 200,
+            contentType: 'text/plain',
+            body: 'never',
+            truncatedBytes: false,
+          };
+        },
+      }),
+    });
+
+    expect(code).toBe(0);
+    expect(fetchCalls).toBe(0);
+    expect(stdout).not.toContain('CONFIRM:');
+    expect(stdout).toContain('[tool] web_fetch -> error: User denied');
+    expect(stdout).toContain('Cannot fetch without confirmation in non-TTY mode.');
+    expect(stderr).toContain('Tool "web_fetch" requires confirmation');
     expect(stderr).toContain('-y/--yes');
   });
 });

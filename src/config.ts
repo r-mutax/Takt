@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { ExecutionMode, TaktConfig } from './types.js';
 
-const DEFAULT_MODEL = 'gemini-flash-latest';
+const DEFAULT_MODEL = 'gemini-2.5-flash';
 const DEFAULT_MAX_STEPS = 10;
 const DEFAULT_TOKEN_BUDGET = 50000;
 const DEFAULT_MAX_OUTPUT_CHARS = 8000;
@@ -130,6 +130,7 @@ export function loadConfig(
   let preset = getEnvValue('TAKT_PRESET')?.trim() || DEFAULT_PRESET;
   let noContext = false;
   let webSearch = false;
+  let webFetch = false;
   let showHelp = false;
   let noColor = false;
   let showVersion = false;
@@ -248,6 +249,11 @@ export function loadConfig(
       continue;
     }
 
+    if (arg === '--web-fetch') {
+      webFetch = true;
+      continue;
+    }
+
     if (arg.startsWith('-')) {
       throw new Error(`Unknown flag: ${arg}`);
     }
@@ -269,6 +275,7 @@ export function loadConfig(
     preset,
     noContext,
     webSearch,
+    webFetch,
     showHelp,
     noColor,
     showVersion,

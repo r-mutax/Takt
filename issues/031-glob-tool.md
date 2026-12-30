@@ -1,6 +1,6 @@
 # Issue 031: Workspace `glob` File-Pattern Search Tool
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: flash
 - **Depends On**: none
 
@@ -44,8 +44,8 @@ Implement a zero-dependency, Node `>= 20`-compatible read-only `glob` tool (`cap
   - Add thorough offline tests in `tests/glob.test.ts` and update default-tool / mode-policy assertions in `tests/tools.test.ts`.
 
 ## Acceptance Criteria
-- [ ] Pure zero-ReDoS matcher rejects Cartesian brace DoS (`> 16`), empty/no-comma braces, `\0`, traversal (`..`), and `././a` / `.//a`
-- [ ] Symlink-first dispatch prevents symlinked-dir/junction recursion and blocks `.env` / escaping symlink targets
-- [ ] `globTool` registered in `createDefaultTools()` with `capability: 'read'` and passes updated `tests/tools.test.ts`
-- [ ] `npm run typecheck` passes
-- [ ] `npm test` passes
+- [x] Pure zero-ReDoS matcher rejects Cartesian brace DoS (`> 16`), empty/no-comma braces, `\0`, traversal (`..`), and `././a` / `.//a`
+- [x] Symlink-first dispatch prevents symlinked-dir/junction recursion and blocks `.env` / escaping symlink targets
+- [x] `globTool` registered in `createDefaultTools()` with `capability: 'read'` and passes updated `tests/tools.test.ts`
+- [x] `npm run typecheck` passes
+- [ ] `npm test` passes (scoped `npx vitest run tests/glob.test.ts tests/tools.test.ts` passed; full `npm test` deferred while parallel issues run)

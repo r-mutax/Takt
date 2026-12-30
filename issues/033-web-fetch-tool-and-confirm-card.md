@@ -1,6 +1,6 @@
 # Issue 033: `web_fetch` Tool Contract, Post-Decode Fencing & Full-URL Confirm Card
 
-- **Status**: todo
+- **Status**: done
 - **Model Recommendation**: flash
 - **Depends On**: 032
 
@@ -39,8 +39,8 @@ Implement `createWebFetchTool` (`capability: 'network'`, `requiresConfirmation: 
 - Add thorough offline tests in `tests/web-fetch.test.ts` (including entity-encoded fence breakout defense, MIME routing, `truncatedBytes` propagation, `readonly` blocking via `ToolRegistry`) and `tests/ui.test.ts` (full `> 120`-char URL display & ANSI/CR sanitization).
 
 ## Acceptance Criteria
-- [ ] `web_fetch` declares `capability: 'network'` and `requiresConfirmation: true`
-- [ ] Post-decode fence neutralization blocks entity-encoded fence breakouts and preserves closing fence under truncation
-- [ ] `formatConfirmCard('web_fetch', { url })` displays the complete sanitized URL wrapped to `columns` without 120-char truncation
-- [ ] `npm run typecheck` passes
-- [ ] `npm test` passes
+- [x] `web_fetch` declares `capability: 'network'` and `requiresConfirmation: true`
+- [x] Post-decode fence neutralization blocks entity-encoded fence breakouts and preserves closing fence under truncation
+- [x] `formatConfirmCard('web_fetch', { url })` displays the complete sanitized URL wrapped to `columns` without 120-char truncation
+- [x] `npm run typecheck` passes
+- [x] `npm test` passes

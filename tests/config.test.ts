@@ -63,7 +63,7 @@ describe('loadConfig', () => {
 
     expect(config).toEqual({
       apiKey: '',
-      model: 'gemini-flash-latest',
+      model: 'gemini-2.5-flash',
       maxSteps: 10,
       tokenBudget: 50000,
       maxOutputChars: 8000,
@@ -73,6 +73,7 @@ describe('loadConfig', () => {
       preset: 'default',
       noContext: false,
       webSearch: false,
+      webFetch: false,
       showHelp: false,
       noColor: false,
       showVersion: false,
@@ -226,6 +227,8 @@ describe('loadConfig', () => {
     expect(loadConfig(['--no-context'], {}, dir).noContext).toBe(true);
     expect(loadConfig([], {}, dir).webSearch).toBe(false);
     expect(loadConfig(['--web-search'], {}, dir).webSearch).toBe(true);
+    expect(loadConfig([], {}, dir).webFetch).toBe(false);
+    expect(loadConfig(['--web-fetch'], {}, dir).webFetch).toBe(true);
   });
 
   it('throws clear errors on invalid or missing --preset values', () => {
