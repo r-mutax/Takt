@@ -8,6 +8,7 @@ Draft a minimal, practical specification in `## 2. Spec Proposal (spec-ideator)`
 - **Explicit Non-Goals**: State what will NOT be built to prevent scope creep and premature abstraction.
 - **Issue Granularity**: Propose a rough issue split targeting **<= 5 target files per issue** with clean boundaries and no speculative helpers.
 - **Security**: Preserve workspace-root enforcement and `.env`/secret isolation; never log secrets.
+- **Language**: Write Section 2 prose in Japanese while keeping code identifiers, paths, CLI flags, and section/type names exact.
 
 ## Output Checklist (Section 2)
 1. **Problem Statement**: 1–3 sentences tied to verified gaps in Section 1.

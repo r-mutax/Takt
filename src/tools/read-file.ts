@@ -27,6 +27,7 @@ export const readFileTool: Tool = {
       required: ['path'],
     },
   },
+  capability: 'read',
   requiresConfirmation: false,
 
   async execute(

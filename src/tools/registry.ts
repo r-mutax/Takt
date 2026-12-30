@@ -1,11 +1,28 @@
 import type {
+  ExecutionMode,
   Tool,
+  ToolCapability,
   ToolContext,
   ToolDefinition,
   ToolResult,
 } from '../types.js';
 
 const DEFAULT_MAX_OUTPUT_CHARS = 8000;
+
+const ALLOWED_CAPABILITIES: Record<ExecutionMode, ReadonlySet<ToolCapability>> =
+  {
+    default: new Set<ToolCapability>(['read', 'write', 'exec', 'network']),
+    'no-exec': new Set<ToolCapability>(['read', 'write', 'network']),
+    readonly: new Set<ToolCapability>(['read']),
+  };
+
+/** Returns whether a tool capability is permitted in the given execution mode. */
+export function isCapabilityAllowed(
+  capability: ToolCapability,
+  mode: ExecutionMode,
+): boolean {
+  return ALLOWED_CAPABILITIES[mode].has(capability);
+}
 
 /**
  * Truncates long tool outputs to save tokens while preserving the head (60%)
@@ -41,17 +58,47 @@ export function truncateOutput(
 export class ToolRegistry {
   private readonly tools = new Map<string, Tool>();
   private readonly maxOutputChars: number;
+  private mode: ExecutionMode;
 
-  constructor(tools: Tool[], maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS) {
+  constructor(
+    tools: Tool[],
+    maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS,
+    mode: ExecutionMode = 'default',
+  ) {
     this.maxOutputChars = maxOutputChars;
+    this.mode = mode;
     for (const tool of tools) {
       this.tools.set(tool.definition.name, tool);
     }
   }
 
-  /** Returns provider-agnostic definitions for all registered tools. */
+  /** Returns the current execution mode. */
+  getMode(): ExecutionMode {
+    return this.mode;
+  }
+
+  /** Updates the active execution mode. */
+  setMode(mode: ExecutionMode): void {
+    this.mode = mode;
+  }
+
+  /** Returns whether the given tool is permitted under the active mode (fails closed). */
+  isAllowed(tool: Tool): boolean {
+    if (tool.capability === undefined) {
+      return false;
+    }
+    return isCapabilityAllowed(tool.capability, this.mode);
+  }
+
+  /** Returns provider-agnostic definitions for tools allowed in the active mode. */
   getDefinitions(): ToolDefinition[] {
-    return Array.from(this.tools.values(), (tool) => tool.definition);
+    const definitions: ToolDefinition[] = [];
+    for (const tool of this.tools.values()) {
+      if (this.isAllowed(tool)) {
+        definitions.push(tool.definition);
+      }
+    }
+    return definitions;
   }
 
   /** Looks up a registered tool by name. */
@@ -74,6 +121,15 @@ export class ToolRegistry {
       };
     }
 
+    if (!this.isAllowed(tool)) {
+      const capability = tool.capability ?? 'unspecified';
+      return {
+        ok: false,
+        output: `Error: Tool "${name}" (capability: ${capability}) is disabled in "${this.mode}" mode.`,
+        truncated: false,
+      };
+    }
+
     try {
       const result = await tool.execute(args, ctx);
       const { text, truncated } = truncateOutput(
@@ -84,6 +140,7 @@ export class ToolRegistry {
         ok: result.ok,
         output: text,
         truncated: Boolean(result.truncated || truncated),
+        ...(result.usage !== undefined ? { usage: result.usage } : {}),
       };
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);

@@ -57,6 +57,7 @@ export const runCommandTool: Tool = {
       required: ['command'],
     },
   },
+  capability: 'exec',
   requiresConfirmation: true,
 
   async execute(

@@ -1,5 +1,8 @@
 import type { Tool } from '../types.js';
+import { editFileTool } from './edit-file.js';
+import { createGrepTool, grepTool } from './grep.js';
 import { listFilesTool } from './list-files.js';
+import { createLoadSkillTool } from './load-skill.js';
 import { readFileTool } from './read-file.js';
 import { ToolRegistry, truncateOutput } from './registry.js';
 import { runCommandTool } from './run-command.js';
@@ -13,10 +16,21 @@ export {
   listFilesTool,
   readFileTool,
   writeFileTool,
+  editFileTool,
   runCommandTool,
+  grepTool,
+  createGrepTool,
+  createLoadSkillTool,
 };
 
 /** Creates the default set of workspace MVP tools. */
 export function createDefaultTools(): Tool[] {
-  return [listFilesTool, readFileTool, writeFileTool, runCommandTool];
+  return [
+    listFilesTool,
+    readFileTool,
+    writeFileTool,
+    editFileTool,
+    runCommandTool,
+    grepTool,
+  ];
 }

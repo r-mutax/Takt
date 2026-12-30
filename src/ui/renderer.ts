@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { TokenUsage, ToolResult } from '../types.js';
+import type { ExecutionMode, TokenUsage, ToolResult } from '../types.js';
 import {
   createTerminalStyles,
   getTerminalSymbols,
@@ -9,13 +9,17 @@ import {
 
 const COMPACT_ARGS_MAX_CHARS = 120;
 const TOOL_OUTPUT_PREVIEW_MAX_CHARS = 120;
+const MAX_DIFF_SIDE_LINES = 10;
+const DIFF_TRUNCATED_SUFFIX = '... [truncated]';
 const COMMAND_LABEL = 'command: ';
+const QUERY_LABEL = 'query:   ';
 
 export interface StartupBannerParams {
   version: string;
   model: string;
   workspaceRoot: string;
   tokenBudget: number;
+  mode?: ExecutionMode;
 }
 
 export interface TurnFooterParams {
@@ -71,6 +75,18 @@ function redactArgsForPreview(
       content: `<${lines} lines, ${bytes} bytes>`,
     };
   }
+  if (toolName === 'edit_file') {
+    const next = { ...args };
+    if (typeof args.target === 'string') {
+      const { lines, bytes } = summarizeTextContent(args.target);
+      next.target = `<${lines} lines, ${bytes} bytes>`;
+    }
+    if (typeof args.replacement === 'string') {
+      const { lines, bytes } = summarizeTextContent(args.replacement);
+      next.replacement = `<${lines} lines, ${bytes} bytes>`;
+    }
+    return next;
+  }
   return args;
 }
 
@@ -112,10 +128,43 @@ function wrapLine(line: string, maxWidth: number): string[] {
   return chunks;
 }
 
-/** Formats the interactive REPL prompt. */
-export function formatPrompt(caps: TerminalCapabilities): string {
+function appendWrappedField(
+  bodyLines: string[],
+  label: string,
+  rawValue: string,
+  caps: TerminalCapabilities,
+): void {
+  const sanitized = sanitizeTerminalText(rawValue, {
+    preserveNewlines: true,
+  });
+  const indentPrefixWidth = caps.colorEnabled ? 4 : 2;
+  const maxLineWidth = Math.max(
+    20,
+    caps.columns - indentPrefixWidth - label.length,
+  );
+  const continuationIndent = ' '.repeat(label.length);
+
+  let isFirst = true;
+  for (const logicalLine of sanitized.split('\n')) {
+    for (const wrapped of wrapLine(logicalLine, maxLineWidth)) {
+      const prefix = isFirst ? label : continuationIndent;
+      bodyLines.push(`${prefix}${wrapped}`);
+      isFirst = false;
+    }
+  }
+}
+
+/** Formats the interactive REPL prompt with an optional non-default mode badge. */
+export function formatPrompt(
+  caps: TerminalCapabilities,
+  mode: ExecutionMode = 'default',
+): string {
   const styles = createTerminalStyles(caps.colorEnabled);
-  return `${styles.brand('takt>')} `;
+  if (mode === 'default') {
+    return `${styles.brand('takt>')} `;
+  }
+  const safeMode = sanitizeTerminalText(mode);
+  return `${styles.brand('takt')}${styles.warn(`[${safeMode}]`)}${styles.brand('>')} `;
 }
 
 /** Formats the startup banner using open-right left-bar styling or plain text. */
@@ -125,13 +174,14 @@ export function formatStartupBanner(
 ): string {
   const version = sanitizeTerminalText(params.version);
   const model = sanitizeTerminalText(params.model);
+  const mode = sanitizeTerminalText(params.mode ?? 'default');
   const workspaceName = sanitizeTerminalText(
     path.basename(params.workspaceRoot) || params.workspaceRoot,
   );
   const budgetFormatted = params.tokenBudget.toLocaleString('en-US');
 
   if (!caps.colorEnabled) {
-    return `Takt v${version} (model: ${model}, workspace: ${workspaceName}, budget: ${budgetFormatted} tokens). Type /help or /exit.\n`;
+    return `Takt v${version} (model: ${model}, mode: ${mode}, workspace: ${workspaceName}, budget: ${budgetFormatted} tokens). Type /help or /exit.\n`;
   }
 
   const styles = createTerminalStyles(true);
@@ -141,13 +191,56 @@ export function formatStartupBanner(
 
   return [
     `${bar} ${styles.brand(`Takt v${version}`)}`,
-    `${bar} ${styles.muted(`model: ${model}${sep}workspace: ${workspaceName}${sep}budget: ${budgetFormatted} tok`)}`,
-    `${bar} ${styles.muted(`/help commands${sep}/usage tokens${sep}/clear reset${sep}/exit quit`)}`,
+    `${bar} ${styles.muted(`model: ${model}${sep}mode: ${mode}${sep}workspace: ${workspaceName}${sep}budget: ${budgetFormatted} tok`)}`,
+    `${bar} ${styles.muted(`/help commands${sep}/mode mode${sep}/usage tokens${sep}/clear reset${sep}/exit quit`)}`,
     '',
   ].join('\n');
 }
 
-/** Formats a tool call preview, redacting `write_file.content` to line/byte counts. */
+function formatDiffLine(
+  prefix: '- ' | '+ ',
+  line: string,
+  maxBodyWidth: number,
+  lineStyle: (text: string) => string,
+  warnStyle: (text: string) => string,
+): string {
+  const fullLine = `${prefix}${line}`;
+  if (fullLine.length <= maxBodyWidth) {
+    return lineStyle(fullLine);
+  }
+  const keepWidth = Math.max(
+    prefix.length,
+    maxBodyWidth - DIFF_TRUNCATED_SUFFIX.length,
+  );
+  return `${lineStyle(fullLine.slice(0, keepWidth))}${warnStyle(DIFF_TRUNCATED_SUFFIX)}`;
+}
+
+function appendEditDiffSide(
+  bodyLines: string[],
+  rawText: string,
+  prefix: '- ' | '+ ',
+  maxBodyWidth: number,
+  lineStyle: (text: string) => string,
+  warnStyle: (text: string) => string,
+): void {
+  if (rawText.length === 0) {
+    return;
+  }
+  const sanitized = sanitizeTerminalText(rawText, { preserveNewlines: true });
+  const allLines = sanitized.split('\n');
+  const shown = allLines.slice(0, MAX_DIFF_SIDE_LINES);
+  for (const line of shown) {
+    bodyLines.push(
+      formatDiffLine(prefix, line, maxBodyWidth, lineStyle, warnStyle),
+    );
+  }
+  const omittedCount = allLines.length - shown.length;
+  if (omittedCount > 0) {
+    bodyLines.push(warnStyle(`... (+${omittedCount} more lines omitted)`));
+  }
+}
+
+/** Formats a tool call preview, redacting `write_file.content` and `edit_file` payloads to line/byte counts. */
 export function formatToolCall(
   name: string,
   args: Record<string, unknown>,
@@ -198,7 +291,9 @@ export function formatToolResult(
 /**
  * Formats an open-right danger confirmation card before mutating/executing tools.
  * - `write_file`: displays sanitized `path` and line/byte summary only.
+ * - `edit_file`: displays sanitized `path`, line delta, `replaceAll` warning, and bounded sanitized mini-diff.
  * - `run_command`: renders the complete sanitized command wrapped cleanly to `columns`.
+ * - `web_search`: renders the complete sanitized query wrapped cleanly to `columns`.
  */
 export function formatConfirmCard(
   toolName: string,
@@ -207,6 +302,7 @@ export function formatConfirmCard(
 ): string {
   const safeToolName = sanitizeTerminalText(toolName);
   const sym = getTerminalSymbols(caps.unicodeEnabled);
+  const styles = createTerminalStyles(caps.colorEnabled);
   const bodyLines: string[] = [];
 
   if (toolName === 'write_file') {
@@ -216,30 +312,52 @@ export function formatConfirmCard(
     const { lines, bytes } = summarizeTextContent(rawContent);
     bodyLines.push(`path:    ${safePath}`);
     bodyLines.push(`content: ${lines} lines (${bytes} bytes)`);
+  } else if (
+    toolName === 'edit_file' &&
+    typeof args.target === 'string' &&
+    typeof args.replacement === 'string'
+  ) {
+    const rawPath = typeof args.path === 'string' ? args.path : '';
+    const safePath = sanitizeTerminalText(rawPath);
+    const removedLines = summarizeTextContent(args.target).lines;
+    const addedLines = summarizeTextContent(args.replacement).lines;
+    const indentPrefixWidth = caps.colorEnabled ? 4 : 2;
+    const maxBodyWidth = Math.max(20, caps.columns - indentPrefixWidth);
+
+    bodyLines.push(`path:    ${safePath}`);
+    bodyLines.push(`diff: -${removedLines} / +${addedLines} lines`);
+    if (args.replaceAll === true) {
+      bodyLines.push(
+        styles.warn(
+          'mode: replaceAll (ALL occurrences in file — count unknown before execution)',
+        ),
+      );
+    }
+    appendEditDiffSide(
+      bodyLines,
+      args.target,
+      '- ',
+      maxBodyWidth,
+      styles.danger,
+      styles.warn,
+    );
+    appendEditDiffSide(
+      bodyLines,
+      args.replacement,
+      '+ ',
+      maxBodyWidth,
+      styles.ok,
+      styles.warn,
+    );
   } else if (toolName === 'run_command') {
     const rawCommand = typeof args.command === 'string' ? args.command : '';
-    const sanitizedCommand = sanitizeTerminalText(rawCommand, {
-      preserveNewlines: true,
-    });
-    const indentPrefixWidth = caps.colorEnabled ? 4 : 2;
-    const maxLineWidth = Math.max(
-      20,
-      caps.columns - indentPrefixWidth - COMMAND_LABEL.length,
-    );
-    const continuationIndent = ' '.repeat(COMMAND_LABEL.length);
-
-    let isFirst = true;
-    for (const logicalLine of sanitizedCommand.split('\n')) {
-      for (const wrapped of wrapLine(logicalLine, maxLineWidth)) {
-        const prefix = isFirst ? COMMAND_LABEL : continuationIndent;
-        bodyLines.push(`${prefix}${wrapped}`);
-        isFirst = false;
-      }
-    }
+    appendWrappedField(bodyLines, COMMAND_LABEL, rawCommand, caps);
 
     if (typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)) {
       bodyLines.push(`timeout: ${args.timeoutMs}ms`);
     }
+  } else if (toolName === 'web_search' && typeof args.query === 'string') {
+    appendWrappedField(bodyLines, QUERY_LABEL, args.query, caps);
   } else {
     bodyLines.push(`args:    ${formatCompactArgs(toolName, args)}`);
   }
@@ -252,7 +370,6 @@ export function formatConfirmCard(
     return `${lines.join('\n')}\n`;
   }
 
-  const styles = createTerminalStyles(true);
   const bar = styles.danger(sym.bar);
   const lines = [
     `  ${bar} ${styles.danger(`${sym.warn} CONFIRM: ${safeToolName}`)}`,

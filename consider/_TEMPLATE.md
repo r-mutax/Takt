@@ -30,7 +30,7 @@
   1. `Issue A`: ...
 
 ## 3. Spec Review (spec-reviewer)
-<!-- Critical review of scope, necessity, security, and token economy. -->
+<!-- Critical review of scope, necessity, security, and token economy. Preserve Pass 1 / Pass 2 review history. -->
 
 - **Verdict**: APPROVE | REVISE | REJECT
 - **Necessity & Scope Check**:
@@ -40,7 +40,21 @@
 - **Simplification Suggestions**:
   - ...
 
-## 4. Human Decision (Go / No-Go)
+## 4. Final Specification (最終決定仕様)
+<!-- Populated only after spec-reviewer returns APPROVE. Clean, consolidated specification of what will be built (without revision history noise), ready for Human Go / No-Go and issue-planner. -->
+
+- **最終スコープ・概要**:
+  - ...
+- **確定コントラクト・挙動**:
+  - ...
+- **セキュリティ・トークン効率の不変条件**:
+  - ...
+- **Non-Goals（対象外）**:
+  - ...
+- **Issue 分割案**（1 Issue <= 5 ファイル目安）:
+  1. `Issue A`: ...
+
+## 5. Human Decision (Go / No-Go)
 - **Decision**: pending | approved | rejected
 - **Rationale**:
   - ...

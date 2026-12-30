@@ -32,6 +32,14 @@ export interface GeminiGenerateContentResult {
         readonly thought?: boolean;
       }>;
     };
+    readonly groundingMetadata?: {
+      readonly groundingChunks?: ReadonlyArray<{
+        readonly web?: {
+          readonly title?: string;
+          readonly uri?: string;
+        };
+      }>;
+    };
   }>;
   readonly functionCalls?: FunctionCall[];
   readonly usageMetadata?: {
@@ -157,7 +165,10 @@ export function toGeminiTools(tools: ToolDefinition[]): Tool[] | undefined {
   return [{ functionDeclarations }];
 }
 
-function extractResponseText(response: GeminiGenerateContentResult): string {
+/** Extracts non-thought text from Gemini response candidates or falls back to response.text. */
+export function extractResponseText(
+  response: GeminiGenerateContentResult,
+): string {
   if (response.candidates !== undefined) {
     const parts = response.candidates[0]?.content?.parts;
     if (!parts || parts.length === 0) {
@@ -181,7 +192,8 @@ function redactApiKey(text: string, apiKey: string): string {
   return text.split(apiKey).join('[REDACTED]');
 }
 
-function toSanitizedError(error: unknown, apiKey: string): Error {
+/** Returns an Error with any occurrence of apiKey redacted from its message/stack. */
+export function toSanitizedError(error: unknown, apiKey: string): Error {
   if (error instanceof Error) {
     const sanitizedMessage = redactApiKey(error.message, apiKey);
     const stackContainsKey =
@@ -197,6 +209,17 @@ function toSanitizedError(error: unknown, apiKey: string): Error {
   }
 
   return new Error(redactApiKey(String(error), apiKey));
+}
+
+/** Extracts normalized TokenUsage counts from Gemini usageMetadata. */
+export function extractTokenUsage(
+  response: GeminiGenerateContentResult,
+): TokenUsage {
+  return {
+    promptTokens: response.usageMetadata?.promptTokenCount ?? 0,
+    candidatesTokens: response.usageMetadata?.candidatesTokenCount ?? 0,
+    totalTokens: response.usageMetadata?.totalTokenCount ?? 0,
+  };
 }
 
 /**
@@ -242,11 +265,7 @@ export class GeminiLlmClient implements LlmClient {
           args: fc.args ?? {},
         }));
 
-      const usage: TokenUsage = {
-        promptTokens: response.usageMetadata?.promptTokenCount ?? 0,
-        candidatesTokens: response.usageMetadata?.candidatesTokenCount ?? 0,
-        totalTokens: response.usageMetadata?.totalTokenCount ?? 0,
-      };
+      const usage = extractTokenUsage(response);
 
       return {
         text,

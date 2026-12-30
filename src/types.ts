@@ -89,6 +89,7 @@ export interface LlmClient {
 /** Execution context passed to each tool invocation. */
 export interface ToolContext {
   workspaceRoot: string;
+  remainingTokenBudget?: number;
 }
 
 /** Standardized outcome returned by a tool execution. */
@@ -96,11 +97,19 @@ export interface ToolResult {
   ok: boolean;
   output: string;
   truncated?: boolean;
+  usage?: TokenUsage;
 }
+
+/** Execution mode controlling which tool capabilities are permitted. */
+export type ExecutionMode = 'default' | 'no-exec' | 'readonly';
+
+/** Capability category used to gate tools by execution mode. */
+export type ToolCapability = 'read' | 'write' | 'exec' | 'network';
 
 /** Workspace tool contract registered in ToolRegistry. */
 export interface Tool {
   definition: ToolDefinition;
+  capability: ToolCapability;
   requiresConfirmation: boolean;
   execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult>;
 }
@@ -120,6 +129,10 @@ export interface TaktConfig {
   maxOutputChars: number;
   workspaceRoot: string;
   autoApprove: boolean;
+  mode: ExecutionMode;
+  preset: string;
+  noContext: boolean;
+  webSearch: boolean;
   prompt?: string;
   showHelp: boolean;
   noColor: boolean;

@@ -1,12 +1,19 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import type { TaktConfig } from './types.js';
+import type { ExecutionMode, TaktConfig } from './types.js';
 
 const DEFAULT_MODEL = 'gemini-flash-latest';
 const DEFAULT_MAX_STEPS = 10;
 const DEFAULT_TOKEN_BUDGET = 50000;
 const DEFAULT_MAX_OUTPUT_CHARS = 8000;
+const DEFAULT_MODE: ExecutionMode = 'default';
+const DEFAULT_PRESET = 'default';
+const VALID_EXECUTION_MODES: readonly ExecutionMode[] = [
+  'default',
+  'no-exec',
+  'readonly',
+];
 
 /**
  * Parse the contents of a `.env` file into key-value pairs.
@@ -76,6 +83,16 @@ function parseNonEmptyString(raw: string, flagName: string): string {
   return trimmed;
 }
 
+function parseExecutionMode(raw: string, flagName: string): ExecutionMode {
+  const trimmed = raw.trim();
+  if (trimmed === 'default' || trimmed === 'no-exec' || trimmed === 'readonly') {
+    return trimmed;
+  }
+  throw new Error(
+    `Invalid value for ${flagName}: "${raw}". Expected one of: ${VALID_EXECUTION_MODES.join(', ')}.`,
+  );
+}
+
 function readFlagValue(argv: string[], index: number, flagName: string): string {
   const nextIndex = index + 1;
   if (nextIndex >= argv.length) {
@@ -109,6 +126,10 @@ export function loadConfig(
   let tokenBudget = DEFAULT_TOKEN_BUDGET;
   let maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS;
   let autoApprove = false;
+  let mode: ExecutionMode = DEFAULT_MODE;
+  let preset = getEnvValue('TAKT_PRESET')?.trim() || DEFAULT_PRESET;
+  let noContext = false;
+  let webSearch = false;
   let showHelp = false;
   let noColor = false;
   let showVersion = false;
@@ -195,6 +216,38 @@ export function loadConfig(
       continue;
     }
 
+    if (arg === '--mode') {
+      mode = parseExecutionMode(readFlagValue(argv, i, arg), arg);
+      i++;
+      continue;
+    }
+
+    if (arg.startsWith('--mode=')) {
+      mode = parseExecutionMode(arg.slice('--mode='.length), '--mode');
+      continue;
+    }
+
+    if (arg === '--preset') {
+      preset = parseNonEmptyString(readFlagValue(argv, i, arg), arg);
+      i++;
+      continue;
+    }
+
+    if (arg.startsWith('--preset=')) {
+      preset = parseNonEmptyString(arg.slice('--preset='.length), '--preset');
+      continue;
+    }
+
+    if (arg === '--no-context') {
+      noContext = true;
+      continue;
+    }
+
+    if (arg === '--web-search') {
+      webSearch = true;
+      continue;
+    }
+
     if (arg.startsWith('-')) {
       throw new Error(`Unknown flag: ${arg}`);
     }
@@ -212,6 +265,10 @@ export function loadConfig(
     maxOutputChars,
     workspaceRoot,
     autoApprove,
+    mode,
+    preset,
+    noContext,
+    webSearch,
     showHelp,
     noColor,
     showVersion,

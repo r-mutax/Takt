@@ -6,7 +6,9 @@ Gemini API (`@google/genai`) を利用する、最小構成かつトークン効
 
 - **Gemini API 対応**: デフォルトモデル `gemini-flash-latest`（`TAKT_MODEL` や `-m` で変更可能）。
 - **ワークスペース境界ガード**: ファイル操作はカレントワークスペース内に限定（symlink / `realpath` による脱出も防止）し、`.env` / `.env.*` の読み書きをブロック（`.env.example` / `.env.sample` を除く）。
-- **実行前確認プロンプト**: ファイルを変更する `write_file` とシェルを実行する `run_command` は実行前に `[y/N]` で確認（`-y` / `--yes` で自動承認可能）。
+- **実行モード (`--mode` / `/mode`)**: `default`（読み書き・コマンド実行・ネットワーク）、`no-exec`（コマンド実行を禁止）、`readonly`（読み取り専用）を切り替え可能。`readonly` / `no-exec` は `-y` / `--yes` より常に優先されます。
+- **プロジェクト文脈とプリセット (`--preset` / `--no-context`)**: `AGENTS.md` と `.agents/skills/*/SKILL.md` を自動検出し、システムプロンプトプリセットを切り替え可能。
+- **実行前確認プロンプト**: ファイルを変更する `write_file`・`edit_file`、シェルを実行する `run_command`、オプトインの `web_search` は実行前に `[y/N]` で確認（`-y` / `--yes` で自動承認可能。パイプ入力などの非 TTY 環境では確認を拒否してフェイルクローズします）。
 - **トークン予算と出力制限**: セッション単位の `--token-budget`（デフォルト `50000`）、ターンあたりの `--max-steps`（デフォルト `10`）、ツール出力の自動切り詰め（先頭 60% + 末尾 25% を保持、デフォルト `8000` 文字）を内蔵。
 
 ## 前提条件
@@ -45,12 +47,16 @@ takt --help
 
 ビルドせずに開発モードで直接実行する場合は `npm run dev -- --help` を使用できます。
 
-### ワンショット実行 (`-p` / `--prompt`)
+### ワンショット実行 (`-p` / `--prompt`) と標準入力パイプ
 
 ```bash
 takt -p "package.json のスクリプトを要約して"
 takt -m gemini-2.5-flash -y -p "テストを実行して結果を教えて"
+takt --mode readonly -p "src/cli.ts の構成を説明して"
+git diff | takt -p "変更点を要約して"
 ```
+
+標準入力をパイプで渡す場合は `-p` / `--prompt` が必須です（`-p` なしのパイプ入力はエラーで終了します）。標準入力の読み取りは最大 `128 KiB`（プロンプト埋め込みは最大 `16,000` 文字）に制限され、超過時は内容を表示せずに `stderr` へ切り詰め通知を出力します。パイプ実行時に確認が必要なツールを実行したい場合は `-y` / `--yes` を指定してください。
 
 ### 対話モード (REPL)
 
@@ -65,8 +71,11 @@ REPL 内で使えるスラッシュコマンド:
 | コマンド | 説明 |
 | :--- | :--- |
 | `/help` | REPL コマンド一覧を表示 |
+| `/mode [mode]` | 現在の実行モードを表示、または切り替え（`default` / `no-exec` / `readonly`） |
+| `/skills` | 検出されたスキル一覧を表示 |
 | `/usage` | 直前ターンおよびセッション累計のトークン使用量と残予算を表示 |
 | `/clear` | 会話履歴をクリア（セッション累計トークン数は保持） |
+| `/compact [focus]` | 会話履歴を要約してコンテキストを圧縮（任意で焦点プロンプトを指定可） |
 | `/exit` | REPL を終了（エイリアス: `/quit`） |
 
 ### CLI オプション一覧
@@ -77,13 +86,32 @@ REPL 内で使えるスラッシュコマンド:
 | :--- | :--- | :--- |
 | `-p, --prompt <text>` | 単一プロンプトを実行して終了（ワンショットモード） | - |
 | `-m, --model <name>` | 使用する Gemini モデル名（環境変数 `TAKT_MODEL` でも指定可） | `gemini-flash-latest` |
+| `--mode <mode>` | 実行モード（`default`, `no-exec`, `readonly`） | `default` |
+| `--preset <name>` | システムプロンプトプリセット名（環境変数 `TAKT_PRESET` でも指定可） | `default` |
+| `--no-context` | `AGENTS.md` およびスキル検出を無効化 | `false` |
+| `--web-search` | オプトインの `web_search` ツールを有効化（`-y` / `--yes` と併用すると外部への Google Search クエリも確認なしで自動承認されます） | `false` |
 | `--max-steps <n>` | 1 ターンあたりの最大ツール呼び出しステップ数 | `10` |
 | `--token-budget <n>` | セッション全体のトークン予算上限 | `50000` |
 | `--max-output-chars <n>` | 切り詰め前のツール出力最大文字数 | `8000` |
-| `-y, --yes` | `write_file` / `run_command` の実行確認を自動承認 | `false` |
+| `-y, --yes` | `write_file` / `edit_file` / `run_command` / `web_search`（`--web-search` 有効時）の実行確認を自動承認 | `false` |
 | `--no-color` | カラー出力（ANSI エスケープシーケンス）を無効化 | `false` |
 | `-v, --version` | バージョン番号を表示して終了 | `false` |
 | `-h, --help` | ヘルプを表示して終了 | `false` |
+
+### 利用可能なツール
+
+デフォルトで以下のワークスペース限定ツールが登録されます（`.env` / `.env.*` の読み書き・検索はブロック、`.env.example` / `.env.sample` は許可）。
+
+| ツール | 役割 | 実行前確認 |
+| :--- | :--- | :--- |
+| `list_files` | ワークスペース内のファイル・ディレクトリ一覧を取得 | 不要 |
+| `read_file` | ファイル内容を行範囲指定付きで読み取り | 不要 |
+| `grep` | 文字列または正規表現でワークスペース内のテキストを検索 | 不要 |
+| `write_file` | ファイルの作成・上書き保存 | 必要 |
+| `edit_file` | 既存ファイルの一部を差分プレビュー付きで検索置換 | 必要 |
+| `run_command` | ワークスペース内でシェルコマンドを実行 | 必要 |
+| `load_skill` | 検出された `SKILL.md` の指示本文を読み込み（スキル検出時のみ登録、`--no-context` で無効） | 不要 |
+| `web_search` | Gemini の Google Search グラウンディングで公開 Web を検索し要約と出典を返却（`--web-search` 指定時のみ登録、`readonly` モードでは無効） | 必要 |
 
 ## 開発用コマンド
 

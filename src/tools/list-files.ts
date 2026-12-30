@@ -69,6 +69,7 @@ export const listFilesTool: Tool = {
       required: [],
     },
   },
+  capability: 'read',
   requiresConfirmation: false,
 
   async execute(

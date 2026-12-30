@@ -24,6 +24,7 @@ export const writeFileTool: Tool = {
       required: ['path', 'content'],
     },
   },
+  capability: 'write',
   requiresConfirmation: true,
 
   async execute(

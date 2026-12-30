@@ -44,6 +44,8 @@ describe('UI renderer', () => {
     );
     expect(ttyBanner).toContain('┃');
     expect(ttyBanner).toContain('Takt v0.1.0');
+    expect(ttyBanner).toContain('mode: default');
+    expect(ttyBanner).toContain('/mode');
     expect(ttyBanner).toContain('workspace: takt');
     expect(ttyBanner).toContain('50,000 tok');
     expect(ttyBanner).not.toMatch(/[╮┐╯┘]/);
@@ -59,10 +61,52 @@ describe('UI renderer', () => {
     );
     expect(plainBanner).not.toMatch(ANSI_RE);
     expect(plainBanner).toContain('Takt v0.1.0');
+    expect(plainBanner).toContain('mode: default');
     expect(plainBanner).toContain('50,000 tokens');
 
+    const readonlyTtyBanner = formatStartupBanner(
+      {
+        version: '0.1.0',
+        model: 'gemini-flash-latest',
+        workspaceRoot: '/home/dev/takt',
+        tokenBudget: 50000,
+        mode: 'readonly',
+      },
+      TTY_CAPS,
+    );
+    expect(readonlyTtyBanner).toContain('mode: readonly');
+
+    const noExecPlainBanner = formatStartupBanner(
+      {
+        version: '0.1.0',
+        model: 'gemini-flash-latest',
+        workspaceRoot: 'C:\\src\\takt',
+        tokenBudget: 50000,
+        mode: 'no-exec',
+      },
+      PLAIN_CAPS,
+    );
+    expect(noExecPlainBanner).toContain('mode: no-exec');
+
     expect(formatPrompt(PLAIN_CAPS)).toBe('takt> ');
-    expect(formatPrompt(TTY_CAPS)).toContain('\x1b[1;36mtakt>\x1b[0m');
+    expect(formatPrompt(PLAIN_CAPS, 'default')).toBe('takt> ');
+    expect(formatPrompt(TTY_CAPS)).toBe('\x1b[1;36mtakt>\x1b[0m ');
+    expect(formatPrompt(TTY_CAPS, 'default')).toBe('\x1b[1;36mtakt>\x1b[0m ');
+
+    expect(formatPrompt(PLAIN_CAPS, 'readonly')).toBe('takt[readonly]> ');
+    expect(formatPrompt(PLAIN_CAPS, 'no-exec')).toBe('takt[no-exec]> ');
+
+    const ttyReadonlyPrompt = formatPrompt(TTY_CAPS, 'readonly');
+    expect(ttyReadonlyPrompt).toContain('\x1b[33m[readonly]\x1b[0m');
+    expect(ttyReadonlyPrompt.replace(/\x1b\[[0-9;]*m/g, '')).toBe(
+      'takt[readonly]> ',
+    );
+
+    const ttyNoExecPrompt = formatPrompt(TTY_CAPS, 'no-exec');
+    expect(ttyNoExecPrompt).toContain('\x1b[33m[no-exec]\x1b[0m');
+    expect(ttyNoExecPrompt.replace(/\x1b\[[0-9;]*m/g, '')).toBe(
+      'takt[no-exec]> ',
+    );
   });
 
   it('redacts write_file.content in formatToolCall using UTF-8 byte length and sanitizes args', () => {
@@ -88,6 +132,36 @@ describe('UI renderer', () => {
     expect(ttyCall).toContain('foobar spoof');
     expect(ttyCall).not.toContain('\r');
     expect(ttyCall).not.toContain('\x1b[31m');
+  });
+
+  it('redacts edit_file target and replacement in formatToolCall using UTF-8 byte lengths', () => {
+    const plainCall = formatToolCall(
+      'edit_file',
+      {
+        path: 'src/a.ts',
+        target: 'あいう\nSECRET_OLD',
+        replacement: 'SECRET_NEW',
+        replaceAll: true,
+      },
+      PLAIN_CAPS,
+    );
+    expect(plainCall).not.toMatch(ANSI_RE);
+    expect(plainCall).toContain('<2 lines, 20 bytes>');
+    expect(plainCall).toContain('<1 lines, 10 bytes>');
+    expect(plainCall).not.toContain('SECRET_OLD');
+    expect(plainCall).not.toContain('SECRET_NEW');
+
+    const emptyReplacementCall = formatToolCall(
+      'edit_file',
+      {
+        path: 'src/a.ts',
+        target: 'remove me',
+        replacement: '',
+      },
+      PLAIN_CAPS,
+    );
+    expect(emptyReplacementCall).toContain('<1 lines, 9 bytes>');
+    expect(emptyReplacementCall).toContain('<0 lines, 0 bytes>');
   });
 
   it('formats tool results with generic ok/error, truncated flag, and 120-char sanitized preview', () => {
@@ -171,6 +245,176 @@ describe('UI renderer', () => {
     expect(plainFallback).toContain('| ! CONFIRM: custom_tool');
     expect(plainFallback).toContain('target');
     expect(plainFallback).toContain('foobar');
+  });
+
+  it('renders complete sanitized web_search query confirm cards without 120-char truncation', () => {
+    const longBody = 'q-'.repeat(185); // 370 chars
+    const tailMarker = 'EXFIL_TAIL_CHECK';
+    const rawQuery = `${longBody}${tailMarker}`; // 386 chars
+    expect(rawQuery.length).toBeGreaterThan(300);
+    expect(rawQuery.length).toBeLessThanOrEqual(400);
+
+    const caps60: TerminalCapabilities = { ...TTY_CAPS, columns: 60 };
+    const ttyCard = formatConfirmCard(
+      'web_search',
+      { query: rawQuery },
+      caps60,
+    );
+
+    expect(ttyCard).toContain('CONFIRM: web_search');
+    expect(ttyCard).toContain('┃');
+    const visibleLines = ttyCard
+      .trimEnd()
+      .split('\n')
+      .map((line) => line.replace(/\x1b\[[0-9;]*m/g, ''));
+    for (const visible of visibleLines) {
+      expect(visible.length).toBeLessThanOrEqual(60);
+    }
+    const reconstructedTty = visibleLines
+      .filter((line) => !line.includes('CONFIRM:'))
+      .map((line) => line.replace(/^\s*┃\s(?:query:\s{3}|\s{9})/, ''))
+      .join('');
+    expect(reconstructedTty).toBe(rawQuery);
+    expect(reconstructedTty).toContain(tailMarker);
+
+    // Sanitizes ANSI/OSC/CR/control characters while preserving logical lines
+    const injectedQuery =
+      'site:example.com\x1b[31m secret\x1b[0m\r\n\x1b]0;spoof\x07line2\rline3\x07end';
+    const sanitizedCard = formatConfirmCard(
+      'web_search',
+      { query: injectedQuery },
+      TTY_CAPS,
+    );
+    expect(sanitizedCard).not.toContain('\r');
+    expect(sanitizedCard).not.toContain('\x07');
+    expect(sanitizedCard).not.toContain('\x1b[31m');
+    expect(sanitizedCard).not.toContain('spoof');
+    const sanitizedVisible = sanitizedCard.replace(/\x1b\[[0-9;]*m/g, '');
+    expect(sanitizedVisible).toContain('query:   site:example.com secret');
+    expect(sanitizedVisible).toContain('┃          line2');
+    expect(sanitizedVisible).toContain('┃          line3 end');
+
+    // Plain-text mode wraps cleanly with '|' left bar and preserves full tail
+    const spacedQuery =
+      `${'word '.repeat(68)}${tailMarker}`; // ~356 chars with spaces
+    const plainCard = formatConfirmCard(
+      'web_search',
+      { query: spacedQuery },
+      PLAIN_CAPS,
+    );
+    expect(plainCard).not.toMatch(ANSI_RE);
+    expect(plainCard).toContain('| ! CONFIRM: web_search');
+    expect(plainCard).toContain('| query:   ');
+    expect(plainCard).toContain(tailMarker);
+    for (const line of plainCard.trimEnd().split('\n')) {
+      expect(line.startsWith('| ')).toBe(true);
+      expect(line.length).toBeLessThanOrEqual(PLAIN_CAPS.columns);
+    }
+
+    // Non-string args.query falls back to generic sanitized compact args
+    const nonStringFallback = formatConfirmCard(
+      'web_search',
+      { query: 123, note: 'bad\x1b[31mval' },
+      PLAIN_CAPS,
+    );
+    expect(nonStringFallback).not.toMatch(ANSI_RE);
+    expect(nonStringFallback).toContain('| ! CONFIRM: web_search');
+    expect(nonStringFallback).toContain('| args:    {"query":123,"note":"badval"}');
+  });
+
+  it('renders sanitized bounded mini-diff confirm cards for edit_file', () => {
+    const ttyCard = formatConfirmCard(
+      'edit_file',
+      {
+        path: 'src/\x1b[31mapp.ts',
+        target: '  const a = 1;\r\n  const b = 2;',
+        replacement: '  const a = 10;\n  const b = 20;\n  const c = 30;',
+      },
+      TTY_CAPS,
+    );
+    expect(ttyCard).toContain('CONFIRM: edit_file');
+    expect(ttyCard).toContain('\x1b[1;31m┃\x1b[0m');
+    expect(ttyCard).toContain('path:    src/app.ts');
+    expect(ttyCard).toContain('diff: -2 / +3 lines');
+    expect(ttyCard).toContain('\x1b[1;31m-   const a = 1;\x1b[0m');
+    expect(ttyCard).toContain('\x1b[32m+   const c = 30;\x1b[0m');
+    expect(ttyCard).not.toContain('\r');
+
+    // Sanitizes multi-line OSC/DCS/CSI before splitting while preserving indentation
+    const injectedCard = formatConfirmCard(
+      'edit_file',
+      {
+        path: 'src/safe.ts',
+        target:
+          '\x1b]0;spoof\nspoof_line2\x07  keepIndent();\n\x1bPdcs\nignored\x1b\\  nextLine();',
+        replacement: '  \x1b[31mcleanLine();\x1b[0m',
+      },
+      PLAIN_CAPS,
+    );
+    expect(injectedCard).not.toMatch(ANSI_RE);
+    expect(injectedCard).not.toContain('spoof_line2');
+    expect(injectedCard).not.toContain('ignored');
+    expect(injectedCard).toContain('| -   keepIndent();');
+    expect(injectedCard).toContain('| -   nextLine();');
+    expect(injectedCard).toContain('| +   cleanLine();');
+
+    // replaceAll warning + empty replacement (+0 lines and no blank '+ ' row)
+    const replaceAllEmpty = formatConfirmCard(
+      'edit_file',
+      {
+        path: 'src/clean.ts',
+        target: 'deadCode();\n',
+        replacement: '',
+        replaceAll: true,
+      },
+      TTY_CAPS,
+    );
+    expect(replaceAllEmpty).toContain('diff: -2 / +0 lines');
+    expect(replaceAllEmpty).toContain(
+      '\x1b[33mmode: replaceAll (ALL occurrences in file — count unknown before execution)\x1b[0m',
+    );
+    expect(replaceAllEmpty.replace(/\x1b\[[0-9;]*m/g, '')).not.toMatch(
+      /^\s*┃\s\+ /m,
+    );
+
+    // Caps > 10 lines per side and truncates lines exceeding caps.columns with warn styling
+    const manyRemoved = Array.from({ length: 13 }, (_, i) => `old_${i + 1}`).join(
+      '\n',
+    );
+    const longAdded = 'x'.repeat(100);
+    const caps60: TerminalCapabilities = { ...TTY_CAPS, columns: 60 };
+    const cappedCard = formatConfirmCard(
+      'edit_file',
+      {
+        path: 'src/big.ts',
+        target: manyRemoved,
+        replacement: `${longAdded}\nsecond`,
+      },
+      caps60,
+    );
+    expect(cappedCard).toContain('diff: -13 / +2 lines');
+    expect(cappedCard).toContain('old_10');
+    expect(cappedCard).not.toContain('old_11');
+    expect(cappedCard).toContain('\x1b[33m... (+3 more lines omitted)\x1b[0m');
+    expect(cappedCard).toContain('\x1b[33m... [truncated]\x1b[0m');
+
+    const visibleLines = cappedCard
+      .trimEnd()
+      .split('\n')
+      .map((line) => line.replace(/\x1b\[[0-9;]*m/g, ''));
+    for (const visible of visibleLines) {
+      expect(visible.length).toBeLessThanOrEqual(60);
+    }
+
+    // Non-string target/replacement falls back to generic sanitized compact args
+    const nonStringFallback = formatConfirmCard(
+      'edit_file',
+      { path: 'a.ts', target: 42, replacement: null },
+      PLAIN_CAPS,
+    );
+    expect(nonStringFallback).not.toMatch(ANSI_RE);
+    expect(nonStringFallback).toContain('| ! CONFIRM: edit_file');
+    expect(nonStringFallback).toContain('| args:    {"path":"a.ts","target":42,"replacement":null}');
   });
 
   it('formats confirmation prompt differently in TTY vs plain mode', () => {

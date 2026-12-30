@@ -8,5 +8,6 @@ Two-stage learning capture workflow for Takt:
 ## Inbox
 
 <!-- Example: - [ ] 2026-01-01 [tools] Always validate workspace bounds before spawning commands -->
+- [ ] 2026-12-30 [security] Never call `.test()` or `.exec()` on a shared `/g` or `/y` RegExp in validators; use a non-global regex for boolean checks so `lastIndex` state cannot bypass subsequent inputs.
 
 ## Promoted / Archived

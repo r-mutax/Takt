@@ -6,6 +6,14 @@ const EMPTY_USAGE: TokenUsage = {
   totalTokens: 0,
 };
 
+function sumTokenUsage(base: TokenUsage, delta: TokenUsage): TokenUsage {
+  return {
+    promptTokens: base.promptTokens + delta.promptTokens,
+    candidatesTokens: base.candidatesTokens + delta.candidatesTokens,
+    totalTokens: base.totalTokens + delta.totalTokens,
+  };
+}
+
 /**
  * Tracks per-turn and cumulative session token usage against a budget.
  */
@@ -28,6 +36,11 @@ export class TokenTracker {
     return { ...this._cumulative };
   }
 
+  /** Remaining token budget clamped at zero. */
+  get remaining(): number {
+    return Math.max(0, this.budget - this._cumulative.totalTokens);
+  }
+
   /** Records usage from a single LLM call and updates cumulative totals. */
   record(usage: TokenUsage): void {
     this._lastTurn = {
@@ -35,12 +48,13 @@ export class TokenTracker {
       candidatesTokens: usage.candidatesTokens,
       totalTokens: usage.totalTokens,
     };
-    this._cumulative = {
-      promptTokens: this._cumulative.promptTokens + usage.promptTokens,
-      candidatesTokens:
-        this._cumulative.candidatesTokens + usage.candidatesTokens,
-      totalTokens: this._cumulative.totalTokens + usage.totalTokens,
-    };
+    this._cumulative = sumTokenUsage(this._cumulative, usage);
+  }
+
+  /** Adds nested/auxiliary usage to both last-turn and cumulative totals without overwriting lastTurn. */
+  addUsage(usage: TokenUsage): void {
+    this._lastTurn = sumTokenUsage(this._lastTurn, usage);
+    this._cumulative = sumTokenUsage(this._cumulative, usage);
   }
 
   /** Returns true when cumulative session tokens reach or exceed the budget. */

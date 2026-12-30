@@ -8,6 +8,7 @@ Conduct a strictly factual survey of the Takt codebase and constraints for `## 1
 - **Surface constraints & gaps**: Note Takt invariants (strict TypeScript, ESM `.js` imports, workspace-root bounds, DI testability, token budget/truncation) and any missing pieces or unknowns.
 - **Security**: Never read, inspect, or log `.env`, credentials, or API keys.
 - **Token discipline**: Read only files directly relevant to the topic; keep Section 1 concise and structured.
+- **Language**: Write Section 1 prose in Japanese while keeping file paths, symbol names, and technical terms exact.
 
 ## Output Checklist (Section 1)
 1. **Affected Code Paths**: Exact files and symbols involved.

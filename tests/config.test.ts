@@ -69,6 +69,10 @@ describe('loadConfig', () => {
       maxOutputChars: 8000,
       workspaceRoot: path.resolve(dir),
       autoApprove: false,
+      mode: 'default',
+      preset: 'default',
+      noContext: false,
+      webSearch: false,
       showHelp: false,
       noColor: false,
       showVersion: false,
@@ -178,6 +182,58 @@ describe('loadConfig', () => {
     expect(() => loadConfig(['-p'], {}, dir)).toThrow(/Missing value/i);
     expect(() => loadConfig(['--unknown'], {}, dir)).toThrow(/Unknown flag/i);
     expect(() => loadConfig(['unexpected-arg'], {}, dir)).toThrow(/Unexpected argument/i);
+  });
+
+  it('parses --mode and --mode= with valid execution modes and defaults to default', () => {
+    const dir = createTempDir();
+
+    expect(loadConfig([], {}, dir).mode).toBe('default');
+    expect(loadConfig(['--mode', 'readonly'], {}, dir).mode).toBe('readonly');
+    expect(loadConfig(['--mode=no-exec'], {}, dir).mode).toBe('no-exec');
+    expect(loadConfig(['--mode', 'readonly', '--mode', 'default'], {}, dir).mode).toBe(
+      'default',
+    );
+  });
+
+  it('throws clear errors on invalid or missing --mode values', () => {
+    const dir = createTempDir();
+
+    expect(() => loadConfig(['--mode'], {}, dir)).toThrow(/Missing value/i);
+    expect(() => loadConfig(['--mode', 'unsafe'], {}, dir)).toThrow(
+      /default, no-exec, readonly/,
+    );
+    expect(() => loadConfig(['--mode='], {}, dir)).toThrow(/--mode/);
+    expect(() => loadConfig(['--mode', '   '], {}, dir)).toThrow(/--mode/);
+  });
+
+  it('parses --preset, --preset=, TAKT_PRESET precedence, and --no-context', () => {
+    const dir = createTempDir();
+    fs.writeFileSync(
+      path.join(dir, '.env'),
+      'TAKT_PRESET=explain\n',
+      'utf8',
+    );
+
+    expect(loadConfig([], {}, dir).preset).toBe('explain');
+    expect(loadConfig([], { TAKT_PRESET: 'review' }, dir).preset).toBe('review');
+    expect(loadConfig([], { TAKT_PRESET: '   ' }, dir).preset).toBe('default');
+    expect(
+      loadConfig(['--preset', 'custom'], { TAKT_PRESET: 'review' }, dir).preset,
+    ).toBe('custom');
+    expect(loadConfig(['--preset=review'], {}, dir).preset).toBe('review');
+
+    expect(loadConfig([], {}, dir).noContext).toBe(false);
+    expect(loadConfig(['--no-context'], {}, dir).noContext).toBe(true);
+    expect(loadConfig([], {}, dir).webSearch).toBe(false);
+    expect(loadConfig(['--web-search'], {}, dir).webSearch).toBe(true);
+  });
+
+  it('throws clear errors on invalid or missing --preset values', () => {
+    const dir = createTempDir();
+
+    expect(() => loadConfig(['--preset'], {}, dir)).toThrow(/Missing value/i);
+    expect(() => loadConfig(['--preset='], {}, dir)).toThrow(/--preset/);
+    expect(() => loadConfig(['--preset', '   '], {}, dir)).toThrow(/--preset/);
   });
 });
 

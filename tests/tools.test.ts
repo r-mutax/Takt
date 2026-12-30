@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   ToolRegistry,
   createDefaultTools,
+  createGrepTool,
+  editFileTool,
+  grepTool,
   listFilesTool,
   readFileTool,
   resolveWorkspacePath,
@@ -12,6 +15,7 @@ import {
   truncateOutput,
   writeFileTool,
 } from '../src/tools/index.js';
+import { isCapabilityAllowed } from '../src/tools/registry.js';
 import type { Tool, ToolContext } from '../src/types.js';
 
 describe('resolveWorkspacePath', () => {
@@ -95,9 +99,14 @@ describe('ToolRegistry', () => {
       'list_files',
       'read_file',
       'write_file',
+      'edit_file',
       'run_command',
+      'grep',
     ]);
     expect(registry.get('read_file')).toBe(readFileTool);
+    expect(registry.get('edit_file')).toBe(editFileTool);
+    expect(registry.get('grep')).toBe(grepTool);
+    expect(typeof createGrepTool).toBe('function');
     expect(registry.get('nonexistent')).toBeUndefined();
   });
 
@@ -115,6 +124,7 @@ describe('ToolRegistry', () => {
         description: 'Always throws',
         parameters: { type: 'object', properties: {} },
       },
+      capability: 'read',
       requiresConfirmation: false,
       async execute() {
         throw new Error('X'.repeat(200));
@@ -126,6 +136,234 @@ describe('ToolRegistry', () => {
     expect(res.truncated).toBe(true);
     expect(res.output).toContain('Error: ');
     expect(res.output).toContain('chars to save tokens');
+  });
+
+  it('preserves result.usage when returned by a tool alongside truncation', async () => {
+    const usage = {
+      promptTokens: 120,
+      candidatesTokens: 45,
+      totalTokens: 165,
+    };
+    const usageTool: Tool = {
+      definition: {
+        name: 'nested_llm_tool',
+        description: 'Returns usage metadata',
+        parameters: { type: 'object', properties: {} },
+      },
+      capability: 'network',
+      requiresConfirmation: false,
+      async execute(args, ctx) {
+        expect(ctx.remainingTokenBudget).toBe(500);
+        const longText = args.long === true ? 'A'.repeat(200) : 'short result';
+        return { ok: true, output: longText, usage };
+      },
+    };
+    const plainTool: Tool = {
+      definition: {
+        name: 'plain_tool',
+        description: 'Returns no usage',
+        parameters: { type: 'object', properties: {} },
+      },
+      capability: 'read',
+      requiresConfirmation: false,
+      async execute() {
+        return { ok: true, output: 'plain' };
+      },
+    };
+
+    const registry = new ToolRegistry([usageTool, plainTool], 100);
+    const nonTruncated = await registry.execute(
+      'nested_llm_tool',
+      { long: false },
+      { workspaceRoot: '.', remainingTokenBudget: 500 },
+    );
+    expect(nonTruncated).toEqual({
+      ok: true,
+      output: 'short result',
+      truncated: false,
+      usage,
+    });
+
+    const truncated = await registry.execute(
+      'nested_llm_tool',
+      { long: true },
+      { workspaceRoot: '.', remainingTokenBudget: 500 },
+    );
+    expect(truncated.ok).toBe(true);
+    expect(truncated.truncated).toBe(true);
+    expect(truncated.usage).toEqual(usage);
+
+    const plainRes = await registry.execute(
+      'plain_tool',
+      {},
+      { workspaceRoot: '.' },
+    );
+    expect(plainRes).toEqual({
+      ok: true,
+      output: 'plain',
+      truncated: false,
+    });
+    expect('usage' in plainRes).toBe(false);
+  });
+
+  it('annotates default tools with expected capabilities', () => {
+    expect(writeFileTool.capability).toBe('write');
+    expect(editFileTool.capability).toBe('write');
+    expect(grepTool.capability).toBe('read');
+    expect(runCommandTool.capability).toBe('exec');
+  });
+
+  it('evaluates isCapabilityAllowed across default, no-exec, and readonly modes', () => {
+    expect(isCapabilityAllowed('read', 'default')).toBe(true);
+    expect(isCapabilityAllowed('write', 'default')).toBe(true);
+    expect(isCapabilityAllowed('exec', 'default')).toBe(true);
+    expect(isCapabilityAllowed('network', 'default')).toBe(true);
+
+    expect(isCapabilityAllowed('read', 'no-exec')).toBe(true);
+    expect(isCapabilityAllowed('write', 'no-exec')).toBe(true);
+    expect(isCapabilityAllowed('exec', 'no-exec')).toBe(false);
+    expect(isCapabilityAllowed('network', 'no-exec')).toBe(true);
+
+    expect(isCapabilityAllowed('read', 'readonly')).toBe(true);
+    expect(isCapabilityAllowed('write', 'readonly')).toBe(false);
+    expect(isCapabilityAllowed('exec', 'readonly')).toBe(false);
+    expect(isCapabilityAllowed('network', 'readonly')).toBe(false);
+  });
+
+  it('filters getDefinitions() and enforces mode in execute() including setMode()', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'takt-mode-'));
+    try {
+      const networkTool: Tool = {
+        definition: {
+          name: 'fetch_data',
+          description: 'Mock network tool',
+          parameters: { type: 'object', properties: {} },
+        },
+        capability: 'network',
+        requiresConfirmation: false,
+        async execute() {
+          return { ok: true, output: 'network ok' };
+        },
+      };
+      const unannotatedTool: Tool = {
+        definition: {
+          name: 'legacy_tool',
+          description: 'Missing capability',
+          parameters: { type: 'object', properties: {} },
+        },
+        requiresConfirmation: false,
+        async execute() {
+          return { ok: true, output: 'should never run' };
+        },
+      };
+
+      const registry = new ToolRegistry(
+        [...createDefaultTools(), networkTool, unannotatedTool],
+        8000,
+        'no-exec',
+      );
+      expect(registry.getMode()).toBe('no-exec');
+      expect(registry.isAllowed(unannotatedTool)).toBe(false);
+      expect(registry.getDefinitions().map((d) => d.name)).toEqual([
+        'list_files',
+        'read_file',
+        'write_file',
+        'edit_file',
+        'grep',
+        'fetch_data',
+      ]);
+
+      const blockedExec = await registry.execute(
+        'run_command',
+        { command: 'echo hi' },
+        { workspaceRoot: tmpDir },
+      );
+      expect(blockedExec).toEqual({
+        ok: false,
+        output:
+          'Error: Tool "run_command" (capability: exec) is disabled in "no-exec" mode.',
+        truncated: false,
+      });
+
+      const blockedUnannotated = await registry.execute(
+        'legacy_tool',
+        {},
+        { workspaceRoot: tmpDir },
+      );
+      expect(blockedUnannotated).toEqual({
+        ok: false,
+        output:
+          'Error: Tool "legacy_tool" (capability: unspecified) is disabled in "no-exec" mode.',
+        truncated: false,
+      });
+
+      const allowedNetworkInNoExec = await registry.execute(
+        'fetch_data',
+        {},
+        { workspaceRoot: tmpDir },
+      );
+      expect(allowedNetworkInNoExec.ok).toBe(true);
+      expect(allowedNetworkInNoExec.output).toBe('network ok');
+
+      registry.setMode('readonly');
+      expect(registry.getMode()).toBe('readonly');
+      expect(registry.getDefinitions().map((d) => d.name)).toEqual([
+        'list_files',
+        'read_file',
+        'grep',
+      ]);
+
+      const blockedWrite = await registry.execute(
+        'write_file',
+        { path: 'x.txt', content: 'hi' },
+        { workspaceRoot: tmpDir },
+      );
+      expect(blockedWrite).toEqual({
+        ok: false,
+        output:
+          'Error: Tool "write_file" (capability: write) is disabled in "readonly" mode.',
+        truncated: false,
+      });
+
+      const blockedNetwork = await registry.execute(
+        'fetch_data',
+        {},
+        { workspaceRoot: tmpDir },
+      );
+      expect(blockedNetwork).toEqual({
+        ok: false,
+        output:
+          'Error: Tool "fetch_data" (capability: network) is disabled in "readonly" mode.',
+        truncated: false,
+      });
+
+      const allowedRead = await registry.execute(
+        'list_files',
+        {},
+        { workspaceRoot: tmpDir },
+      );
+      expect(allowedRead.ok).toBe(true);
+
+      registry.setMode('default');
+      expect(registry.getMode()).toBe('default');
+      expect(registry.getDefinitions().map((d) => d.name)).toEqual([
+        'list_files',
+        'read_file',
+        'write_file',
+        'edit_file',
+        'run_command',
+        'grep',
+        'fetch_data',
+      ]);
+      const allowedWriteAfterReset = await registry.execute(
+        'write_file',
+        { path: 'ok.txt', content: 'yes' },
+        { workspaceRoot: tmpDir },
+      );
+      expect(allowedWriteAfterReset.ok).toBe(true);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
