@@ -1,7 +1,7 @@
 # Issue NNN: <Short Title>
 
 - **Status**: todo
-- **Model Recommendation**: flash | inherit
+- **Complexity Tier**: light | standard
 - **Depends On**: none | NNN
 
 ## Goal
@@ -25,3 +25,4 @@
 - [ ] <Verifiable criterion 1>
 - [ ] `npm run typecheck` passes
 - [ ] `npm test` passes
+- [ ] `npm run build` passes (if applicable)

@@ -1,8 +1,9 @@
 ---
 name: session-handoff
 description: >-
-  Use this skill when wrapping up a session, switching sessions, or creating a
-  session handoff note in logs/YYYY-MM-DD.md so the next session can resume cleanly.
+  Use this skill when wrapping up a coding session, switching sessions, or
+  creating a concise session handoff note in logs/YYYY-MM-DD.md so the next
+  session can resume cleanly.
 ---
 
 # Session Handoff Runbook
@@ -19,7 +20,7 @@ Use this procedure to record a concise handoff summary in `logs/YYYY-MM-DD.md` b
 
 2. **Keep Each Entry Concise (< 40 lines)**
    Use these four sections so the next session can pick up immediately:
-   - **Done**: completed tasks, commits, and test/typecheck status.
+   - **Done**: completed tasks, commits, and verification status (lint/typecheck/tests).
    - **In Progress / Open**: unfinished work, active issues, and uncommitted changes.
    - **Decisions & Context**: key technical decisions, assumptions, or blockers.
    - **Next Actions**: 1–3 concrete steps to start immediately in the next session.
@@ -27,3 +28,4 @@ Use this procedure to record a concise handoff summary in `logs/YYYY-MM-DD.md` b
 3. **Security & Token Discipline**
    - **Never** include secrets, API keys, `.env` values, tokens, or raw conversation transcripts.
    - Keep entries factual and brief; the `SessionStart` hook caps injected handoff content at 4000 characters.
+   - Keep `logs/` out of project commits unless the repository explicitly tracks session logs.
