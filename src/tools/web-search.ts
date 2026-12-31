@@ -9,6 +9,7 @@ export interface WebSearchSource {
 /** Input parameters for a WebSearchClient lookup. */
 export interface WebSearchParams {
   query: string;
+  signal?: AbortSignal;
 }
 
 /** Normalized result returned by a WebSearchClient. */
@@ -216,6 +217,13 @@ export function createWebSearchTool(
       args: Record<string, unknown>,
       ctx: ToolContext,
     ): Promise<ToolResult> {
+      if (ctx.signal?.aborted) {
+        return {
+          ok: false,
+          output: 'Error: Web search aborted.',
+        };
+      }
+
       if (typeof args.query !== 'string') {
         return {
           ok: false,
@@ -250,12 +258,22 @@ export function createWebSearchTool(
 
       let response: WebSearchResponse;
       try {
-        response = await client.search({ query });
+        response = await client.search({
+          query,
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+        });
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         return {
           ok: false,
           output: `Error: Web search failed: ${message}`,
+        };
+      }
+
+      if (ctx.signal?.aborted) {
+        return {
+          ok: false,
+          output: 'Error: Web search aborted.',
         };
       }
 

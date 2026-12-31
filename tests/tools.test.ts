@@ -1,7 +1,9 @@
+import type { ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ToolRegistry,
   createDefaultTools,
@@ -18,6 +20,11 @@ import {
   writeFileTool,
 } from '../src/tools/index.js';
 import { isCapabilityAllowed } from '../src/tools/registry.js';
+import {
+  createRunCommandTool,
+  terminateChildProcess,
+  type ExecFileFn,
+} from '../src/tools/run-command.js';
 import type { Tool, ToolContext } from '../src/types.js';
 
 describe('resolveWorkspacePath', () => {
@@ -380,6 +387,26 @@ describe('MVP workspace tools', () => {
   let tmpDir: string;
   let ctx: ToolContext;
 
+  const tryCreateSymlink = async (
+    target: string,
+    linkPath: string,
+    type: 'file' | 'dir' | 'junction',
+  ): Promise<boolean> => {
+    try {
+      await fs.symlink(target, linkPath, type);
+      return true;
+    } catch (error: unknown) {
+      const code =
+        error && typeof error === 'object' && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : '';
+      if (code !== 'EPERM') {
+        throw error;
+      }
+      return false;
+    }
+  };
+
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'takt-tools-'));
     ctx = { workspaceRoot: tmpDir };
@@ -424,6 +451,223 @@ describe('MVP workspace tools', () => {
     const depth3 = await listFilesTool.execute({}, ctx);
     expect(depth3.ok).toBe(true);
     expect(depth3.output).toBe('README.md\nsrc/a.ts\nsrc/deep/b.ts');
+  });
+
+  it('list_files filters via .gitignore and .taktignore while keeping .env.example/.env.sample', async () => {
+    await fs.mkdir(path.join(tmpDir, '.git'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, 'build'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, 'src'), { recursive: true });
+
+    await fs.writeFile(
+      path.join(tmpDir, '.gitignore'),
+      '*.log\nbuild/\n!.env\n!.git\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(tmpDir, '.taktignore'),
+      '!keep.log\ntemp.txt\n',
+      'utf8',
+    );
+    await fs.writeFile(path.join(tmpDir, '.git', 'HEAD'), 'ref', 'utf8');
+    await fs.writeFile(path.join(tmpDir, '.env'), 'KEY=1', 'utf8');
+    await fs.writeFile(path.join(tmpDir, '.env.local'), 'KEY=2', 'utf8');
+    await fs.writeFile(path.join(tmpDir, '.env.example'), 'KEY=', 'utf8');
+    await fs.writeFile(path.join(tmpDir, '.env.sample'), 'KEY=', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'debug.log'), 'log', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'keep.log'), 'keep', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'temp.txt'), 'tmp', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'build', 'out.js'), 'js', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'src', 'index.ts'), 'export {};', 'utf8');
+
+    const res = await listFilesTool.execute({}, ctx);
+    expect(res.ok).toBe(true);
+    expect(res.output.split('\n')).toEqual([
+      '.env.example',
+      '.env.sample',
+      '.gitignore',
+      '.taktignore',
+      'keep.log',
+      'src/index.ts',
+    ]);
+  });
+
+  it('list_files supports !dist override and explicit non-security ignored start paths', async () => {
+    await fs.mkdir(path.join(tmpDir, 'dist', 'sub'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, 'src'), { recursive: true });
+
+    await fs.writeFile(path.join(tmpDir, '.gitignore'), '*.log\n!dist\n', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'dist', 'app.js'), 'js', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'dist', 'sub', 'helper.js'), 'js', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'dist', 'ignore.log'), 'log', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'dist', '.env'), 'SECRET=1', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'src', 'main.ts'), 'export {};', 'utf8');
+
+    const negatedRes = await listFilesTool.execute({}, ctx);
+    expect(negatedRes.ok).toBe(true);
+    expect(negatedRes.output.split('\n')).toEqual([
+      '.gitignore',
+      'dist/app.js',
+      'dist/sub/helper.js',
+      'src/main.ts',
+    ]);
+
+    // Remove !dist negation; baseline dist ignore applies from root, but explicit path: 'dist' works.
+    await fs.writeFile(path.join(tmpDir, '.gitignore'), '*.log\n', 'utf8');
+
+    const rootRes = await listFilesTool.execute({}, ctx);
+    expect(rootRes.ok).toBe(true);
+    expect(rootRes.output.split('\n')).toEqual(['.gitignore', 'src/main.ts']);
+
+    const explicitDistRes = await listFilesTool.execute({ path: 'dist' }, ctx);
+    expect(explicitDistRes.ok).toBe(true);
+    expect(explicitDistRes.output.split('\n')).toEqual([
+      'dist/app.js',
+      'dist/sub/helper.js',
+    ]);
+  });
+
+  it('list_files refuses direct and symlinked .env/.git start paths', async () => {
+    await fs.mkdir(path.join(tmpDir, '.git', 'hooks'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, '.env.secrets'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, 'src'), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, '.git', 'HEAD'), 'ref', 'utf8');
+    await fs.writeFile(path.join(tmpDir, '.env'), 'SECRET=1', 'utf8');
+    await fs.writeFile(path.join(tmpDir, '.env.secrets', 'creds.txt'), 'secret', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'src', 'a.ts'), 'export {};', 'utf8');
+
+    for (const blocked of ['.env', '.env.local', '.git', '.git/hooks', '.env.secrets', '../outside']) {
+      const res = await listFilesTool.execute({ path: blocked }, ctx);
+      expect(res.ok).toBe(false);
+    }
+
+    const missingRes = await listFilesTool.execute({ path: 'missing-dir' }, ctx);
+    expect(missingRes.ok).toBe(false);
+
+    const fileRes = await listFilesTool.execute({ path: 'src/a.ts' }, ctx);
+    expect(fileRes.ok).toBe(false);
+
+    const dirType = process.platform === 'win32' ? 'junction' : 'dir';
+    if (
+      await tryCreateSymlink(
+        path.join(tmpDir, '.git'),
+        path.join(tmpDir, 'git-link'),
+        dirType,
+      )
+    ) {
+      const gitLinkRes = await listFilesTool.execute({ path: 'git-link' }, ctx);
+      expect(gitLinkRes.ok).toBe(false);
+      expect(gitLinkRes.output).toMatch(/protected/i);
+    }
+
+    if (
+      await tryCreateSymlink(
+        path.join(tmpDir, '.env.secrets'),
+        path.join(tmpDir, 'env-dir-link'),
+        dirType,
+      )
+    ) {
+      const envDirLinkRes = await listFilesTool.execute(
+        { path: 'env-dir-link' },
+        ctx,
+      );
+      expect(envDirLinkRes.ok).toBe(false);
+      expect(envDirLinkRes.output).toMatch(/protected/i);
+    }
+
+    if (
+      await tryCreateSymlink(
+        path.join(tmpDir, '.env'),
+        path.join(tmpDir, 'secret'),
+        'file',
+      )
+    ) {
+      const secretLinkRes = await listFilesTool.execute({ path: 'secret' }, ctx);
+      expect(secretLinkRes.ok).toBe(false);
+      expect(secretLinkRes.output).toMatch(/protected/i);
+    }
+  });
+
+  it('list_files skips symlink dirs, broken symlinks, and unsafe file symlinks while allowing safe file symlinks', async () => {
+
+    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'takt-list-outside-'));
+    try {
+      await fs.mkdir(path.join(tmpDir, 'src', 'nested'), { recursive: true });
+      await fs.mkdir(path.join(tmpDir, '.git'), { recursive: true });
+      await fs.writeFile(path.join(tmpDir, '.gitignore'), '*.log\n', 'utf8');
+      await fs.writeFile(path.join(tmpDir, 'src', 'nested', 'ok.ts'), 'export {};', 'utf8');
+      await fs.writeFile(path.join(tmpDir, '.env'), 'KEY=secret', 'utf8');
+      await fs.writeFile(path.join(tmpDir, '.env.example'), 'KEY=example', 'utf8');
+      await fs.writeFile(path.join(tmpDir, '.git', 'HEAD'), 'ref', 'utf8');
+      await fs.writeFile(path.join(outsideDir, 'outside.txt'), 'secret', 'utf8');
+
+      const dirType = process.platform === 'win32' ? 'junction' : 'dir';
+      await tryCreateSymlink(
+        path.join(tmpDir, 'src'),
+        path.join(tmpDir, 'dir-link'),
+        dirType,
+      );
+      const danglingTarget = path.join(tmpDir, 'dangling-target');
+      await fs.mkdir(danglingTarget, { recursive: true });
+      await tryCreateSymlink(
+        danglingTarget,
+        path.join(tmpDir, 'broken-link'),
+        dirType,
+      );
+      await fs.rm(danglingTarget, { recursive: true, force: true });
+
+      const safeFileCreated = await tryCreateSymlink(
+        path.join(tmpDir, 'src', 'nested', 'ok.ts'),
+        path.join(tmpDir, 'safe-link.ts'),
+        'file',
+      );
+      const exampleLinkCreated = await tryCreateSymlink(
+        path.join(tmpDir, '.env.example'),
+        path.join(tmpDir, 'example-link'),
+        'file',
+      );
+      await tryCreateSymlink(
+        path.join(tmpDir, '.env'),
+        path.join(tmpDir, 'env-link'),
+        'file',
+      );
+      await tryCreateSymlink(
+        path.join(tmpDir, '.git', 'HEAD'),
+        path.join(tmpDir, 'git-file-link'),
+        'file',
+      );
+      await tryCreateSymlink(
+        path.join(outsideDir, 'outside.txt'),
+        path.join(tmpDir, 'outside-link'),
+        'file',
+      );
+      await tryCreateSymlink(
+        path.join(tmpDir, 'src', 'nested', 'ok.ts'),
+        path.join(tmpDir, 'ignored-link.log'),
+        'file',
+      );
+
+      const res = await listFilesTool.execute({}, ctx);
+      expect(res.ok).toBe(true);
+
+      const expected = ['.env.example', '.gitignore', 'src/nested/ok.ts'];
+      if (exampleLinkCreated) {
+        expected.push('example-link');
+      }
+      if (safeFileCreated) {
+        expected.push('safe-link.ts');
+      }
+      expected.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+      expect(res.output.split('\n')).toEqual(expected);
+      expect(res.output).not.toContain('dir-link');
+      expect(res.output).not.toContain('broken-link');
+      expect(res.output).not.toContain('env-link');
+      expect(res.output).not.toContain('git-file-link');
+      expect(res.output).not.toContain('outside-link');
+      expect(res.output).not.toContain('ignored-link.log');
+    } finally {
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
   });
 
   it('read_file supports 1-indexed line slicing and blocks .env while allowing .env.example', async () => {
@@ -627,5 +871,177 @@ describe('MVP workspace tools', () => {
     );
     expect(timeoutRes.ok).toBe(false);
     expect(timeoutRes.output).toMatch(/timed out/i);
+  });
+
+  it('run_command short-circuits immediately without spawning when signal is already aborted', async () => {
+    const spawnFn = vi.fn();
+    const tool = createRunCommandTool({
+      spawnFn: spawnFn as unknown as typeof import('node:child_process').spawn,
+    });
+    const controller = new AbortController();
+    controller.abort();
+
+    const res = await tool.execute(
+      { command: 'node -e "console.log(1)"' },
+      { workspaceRoot: tmpDir, signal: controller.signal },
+    );
+
+    expect(res).toEqual({
+      ok: false,
+      output: 'Error: Command aborted.',
+    });
+    expect(spawnFn).not.toHaveBeenCalled();
+  });
+
+  it('run_command aborts mid-execution, removes abort listener on completion and abort, and resolves via 500ms fallback if child hangs', async () => {
+    const createMockChild = (pid: number | undefined) => {
+      const emitter = new EventEmitter() as EventEmitter & {
+        pid: number | undefined;
+        kill: ReturnType<typeof vi.fn>;
+        stdout: EventEmitter;
+        stderr: EventEmitter;
+      };
+      emitter.pid = pid;
+      emitter.kill = vi.fn();
+      emitter.stdout = new EventEmitter();
+      emitter.stderr = new EventEmitter();
+      return emitter;
+    };
+
+    // 1. Normal completion cleans up abort listener
+    {
+      const child = createMockChild(4321);
+      const spawnFn = vi.fn(() => child as unknown as ChildProcess);
+      const terminateProcess = vi.fn();
+      const tool = createRunCommandTool({
+        spawnFn: spawnFn as unknown as typeof import('node:child_process').spawn,
+        terminateProcess,
+      });
+
+      const controller = new AbortController();
+      const addSpy = vi.spyOn(controller.signal, 'addEventListener');
+      const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+
+      const promise = tool.execute(
+        { command: 'echo ok' },
+        { workspaceRoot: tmpDir, signal: controller.signal },
+      );
+
+      child.stdout.emit('data', Buffer.from('done\n'));
+      child.emit('close', 0, null);
+      const res = await promise;
+
+      expect(res.ok).toBe(true);
+      expect(res.output).toContain('done');
+      expect(terminateProcess).not.toHaveBeenCalled();
+      expect(addSpy).toHaveBeenCalledTimes(1);
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+      expect(removeSpy.mock.calls[0]?.[0]).toBe('abort');
+      expect(removeSpy.mock.calls[0]?.[1]).toBe(addSpy.mock.calls[0]?.[1]);
+    }
+
+    // 2. Mid-execution abort terminates child and resolves within 500ms fallback if close is not emitted
+    vi.useFakeTimers();
+    try {
+      const child = createMockChild(9876);
+      const spawnFn = vi.fn(() => child as unknown as ChildProcess);
+      const execFileFn = vi.fn<ExecFileFn>((_file, _args, _opts, cb) => {
+        cb(null);
+      });
+      const tool = createRunCommandTool({
+        spawnFn: spawnFn as unknown as typeof import('node:child_process').spawn,
+        execFileFn,
+        platform: 'win32',
+      });
+
+      const controller = new AbortController();
+      const addSpy = vi.spyOn(controller.signal, 'addEventListener');
+      const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+
+      const promise = tool.execute(
+        { command: 'Start-Sleep 30' },
+        { workspaceRoot: tmpDir, signal: controller.signal },
+      );
+
+      child.stdout.emit('data', Buffer.from('partial'));
+      controller.abort();
+
+      expect(execFileFn).toHaveBeenCalledTimes(1);
+      expect(execFileFn).toHaveBeenCalledWith(
+        'taskkill',
+        ['/pid', '9876', '/T', '/F'],
+        { windowsHide: true },
+        expect.any(Function),
+      );
+
+      await vi.advanceTimersByTimeAsync(500);
+      const res = await promise;
+
+      expect(res.ok).toBe(false);
+      expect(res.output).toContain('Error: Command aborted.');
+      expect(res.output).toContain('partial');
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+      expect(removeSpy.mock.calls[0]?.[1]).toBe(addSpy.mock.calls[0]?.[1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('terminateChildProcess validates PID strictly on win32, uses execFile taskkill, falls back to child.kill(), and uses SIGTERM on non-win32', () => {
+    // Valid PID on win32 -> taskkill without shell
+    const killOk = vi.fn();
+    const execOk = vi.fn<ExecFileFn>((_file, _args, _opts, cb) => cb(null));
+    terminateChildProcess(
+      { pid: 2468, kill: killOk },
+      { platform: 'win32', execFileFn: execOk },
+    );
+    expect(execOk).toHaveBeenCalledWith(
+      'taskkill',
+      ['/pid', '2468', '/T', '/F'],
+      { windowsHide: true },
+      expect.any(Function),
+    );
+    expect(killOk).not.toHaveBeenCalled();
+
+    // Valid PID on win32 when taskkill errors -> fallback to child.kill()
+    const killOnErr = vi.fn();
+    const execErr = vi.fn<ExecFileFn>((_file, _args, _opts, cb) =>
+      cb(new Error('taskkill failed')),
+    );
+    terminateChildProcess(
+      { pid: 2468, kill: killOnErr },
+      { platform: 'win32', execFileFn: execErr },
+    );
+    expect(execErr).toHaveBeenCalledTimes(1);
+    expect(killOnErr).toHaveBeenCalledTimes(1);
+
+    // Invalid PIDs on win32 -> never invoke taskkill, fallback to child.kill()
+    for (const invalidPid of [
+      undefined,
+      0,
+      -42,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      const killInvalid = vi.fn();
+      const execInvalid = vi.fn<ExecFileFn>();
+      terminateChildProcess(
+        { pid: invalidPid, kill: killInvalid },
+        { platform: 'win32', execFileFn: execInvalid },
+      );
+      expect(execInvalid).not.toHaveBeenCalled();
+      expect(killInvalid).toHaveBeenCalledTimes(1);
+    }
+
+    // Non-Windows -> SIGTERM without taskkill
+    const killPosix = vi.fn();
+    const execPosix = vi.fn<ExecFileFn>();
+    terminateChildProcess(
+      { pid: 2468, kill: killPosix },
+      { platform: 'linux', execFileFn: execPosix },
+    );
+    expect(execPosix).not.toHaveBeenCalled();
+    expect(killPosix).toHaveBeenCalledWith('SIGTERM');
   });
 });

@@ -258,31 +258,47 @@ describe('grepTool', () => {
     expect(res.output).toBe('real-dir/inside.txt:1: needle');
   });
 
-  it('never recurses into symlinked directories and skips unreadable files during traversal', async () => {
+  it('never recurses into symlinked directories (even when Dirent reports isDirectory) and skips unreadable files during traversal', async () => {
+    const subDir = path.join(tmpDir, 'real-sub');
+    await fs.mkdir(subDir, { recursive: true });
+    const originalRealpath = fs.realpath.bind(fs);
+
     const makeDirent = (
       name: string,
-      kind: 'file' | 'dir' | 'symlink',
+      kind: 'file' | 'dir' | 'symlink' | 'symlink-dir',
     ): Dirent =>
       ({
         name,
         parentPath: tmpDir,
         path: tmpDir,
         isFile: () => kind === 'file',
-        isDirectory: () => kind === 'dir',
-        isSymbolicLink: () => kind === 'symlink',
+        isDirectory: () => kind === 'dir' || kind === 'symlink-dir',
+        isSymbolicLink: () => kind === 'symlink' || kind === 'symlink-dir',
         isBlockDevice: () => false,
         isCharacterDevice: () => false,
         isFIFO: () => false,
         isSocket: () => false,
       }) as Dirent;
 
+    vi.spyOn(fs, 'realpath').mockImplementation(async (target) => {
+      const targetStr = String(target);
+      if (targetStr.endsWith('symlink-dir')) {
+        return originalRealpath(subDir);
+      }
+      if (targetStr.endsWith('dangling-link.txt')) {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      }
+      return originalRealpath(target);
+    });
+
     const readdirSpy = vi
       .spyOn(fs, 'readdir')
       .mockImplementation((async (dirPath: unknown) => {
         if (String(dirPath) === path.resolve(tmpDir)) {
           return [
+            makeDirent('dangling-link.txt', 'symlink'),
             makeDirent('good.txt', 'file'),
-            makeDirent('symlink-dir', 'symlink'),
+            makeDirent('symlink-dir', 'symlink-dir'),
             makeDirent('unreadable.txt', 'file'),
           ];
         }
@@ -408,5 +424,143 @@ describe('grepTool', () => {
     expect(res.output).toContain('a.txt:1: match one');
     expect(res.output).not.toContain('b.txt:1:');
     expect(res.output).toContain('max scan time (5000ms)');
+  });
+
+  it('applies .gitignore and .taktignore rules, allows !dist overrides, and never exposes ignore truncation metadata', async () => {
+    await fs.mkdir(path.join(tmpDir, 'dist'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, 'coverage'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, '.git'), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, 'dist', 'out.js'), 'needle dist\n', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'coverage', 'lcov.info'), 'needle cov\n', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'debug.log'), 'needle log\n', 'utf8');
+    await fs.writeFile(path.join(tmpDir, '.env'), 'SECRET=needle\n', 'utf8');
+    await fs.writeFile(path.join(tmpDir, '.env.sample'), 'SAMPLE=needle\n', 'utf8');
+    await fs.writeFile(path.join(tmpDir, '.git', 'HEAD'), 'needle git\n', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'keep.ts'), 'needle keep\n', 'utf8');
+
+    // Over 500 rules triggers ignoreMatcher.truncated = true internally; must never leak to output
+    const extraRules = Array.from({ length: 505 }, (_, i) => `unused-${i}.tmp`).join('\n');
+    await fs.writeFile(
+      path.join(tmpDir, '.gitignore'),
+      `*.log\ncoverage/\nkeep.ts\n!.env\n!.git\n${extraRules}\n`,
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(tmpDir, '.taktignore'),
+      '!dist\n!keep.ts\n',
+      'utf8',
+    );
+
+    const res = await grepTool.execute({ pattern: 'needle' }, ctx);
+    expect(res.ok).toBe(true);
+    expect(res.truncated).toBeUndefined();
+    expect(res.output).toBe(
+      [
+        '.env.sample:1: SAMPLE=needle',
+        'dist/out.js:1: needle dist',
+        'keep.ts:1: needle keep',
+      ].join('\n'),
+    );
+  });
+
+  it('allows explicit non-security ignored paths (path: dist, dist/out.js) and keeps .env.sample accessible', async () => {
+    await fs.mkdir(path.join(tmpDir, 'dist', 'nested'), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, 'dist', 'out.js'), 'needle in dist\n', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'dist', 'nested', 'sub.js'), 'needle in nested\n', 'utf8');
+    await fs.writeFile(path.join(tmpDir, '.env.sample'), 'SAMPLE=needle\n', 'utf8');
+
+    const distDirRes = await grepTool.execute({ pattern: 'needle', path: 'dist' }, ctx);
+    expect(distDirRes.ok).toBe(true);
+    expect(distDirRes.output).toBe(
+      [
+        'dist/nested/sub.js:1: needle in nested',
+        'dist/out.js:1: needle in dist',
+      ].join('\n'),
+    );
+
+    const distFileRes = await grepTool.execute({ pattern: 'needle', path: 'dist/out.js' }, ctx);
+    expect(distFileRes.ok).toBe(true);
+    expect(distFileRes.output).toBe('dist/out.js:1: needle in dist');
+
+    const sampleRes = await grepTool.execute({ pattern: 'needle', path: '.env.sample' }, ctx);
+    expect(sampleRes.ok).toBe(true);
+    expect(sampleRes.output).toBe('.env.sample:1: SAMPLE=needle');
+  });
+
+  it('blocks symlinked .git and .env targets via Layer 0 realpath checks on explicit path and during traversal', async () => {
+    await fs.mkdir(path.join(tmpDir, '.git'), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, '.git', 'HEAD'), 'needle git\n', 'utf8');
+    await fs.mkdir(path.join(tmpDir, '.env'), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, '.env', 'creds.txt'), 'needle creds\n', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'git-link'), 'placeholder\n', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'secret.txt'), 'placeholder\n', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'safe.txt'), 'needle safe\n', 'utf8');
+
+    const realTmp = await fs.realpath(tmpDir);
+    const originalRealpath = fs.realpath.bind(fs);
+    const originalRealpathSync = fsSync.realpathSync;
+
+    vi.spyOn(fsSync, 'realpathSync').mockImplementation(((p: unknown) => {
+      const target = String(p);
+      if (target.endsWith('git-link')) {
+        return path.join(realTmp, '.git');
+      }
+      if (target.endsWith('secret.txt')) {
+        return path.join(realTmp, '.env', 'creds.txt');
+      }
+      return originalRealpathSync(target);
+    }) as typeof fsSync.realpathSync);
+
+    vi.spyOn(fs, 'realpath').mockImplementation(async (p) => {
+      const target = String(p);
+      if (target.endsWith('git-link')) {
+        return path.join(realTmp, '.git');
+      }
+      if (target.endsWith('secret.txt')) {
+        return path.join(realTmp, '.env', 'creds.txt');
+      }
+      return originalRealpath(p);
+    });
+
+    // Explicit path checks
+    const gitLinkRes = await grepTool.execute({ pattern: 'needle', path: 'git-link' }, ctx);
+    expect(gitLinkRes.ok).toBe(false);
+
+    const secretLinkRes = await grepTool.execute({ pattern: 'needle', path: 'secret.txt' }, ctx);
+    expect(secretLinkRes.ok).toBe(false);
+
+    const directGitRes = await grepTool.execute({ pattern: 'needle', path: '.git' }, ctx);
+    expect(directGitRes.ok).toBe(false);
+
+    const directEnvNestedRes = await grepTool.execute(
+      { pattern: 'needle', path: '.env/creds.txt' },
+      ctx,
+    );
+    expect(directEnvNestedRes.ok).toBe(false);
+
+    // Traversal skips symlinked entries resolving to .git / .env/creds.txt
+    const makeDirent = (name: string, kind: 'file' | 'symlink'): Dirent =>
+      ({
+        name,
+        parentPath: tmpDir,
+        path: tmpDir,
+        isFile: () => kind === 'file',
+        isDirectory: () => false,
+        isSymbolicLink: () => kind === 'symlink',
+        isBlockDevice: () => false,
+        isCharacterDevice: () => false,
+        isFIFO: () => false,
+        isSocket: () => false,
+      }) as Dirent;
+
+    vi.spyOn(fs, 'readdir').mockResolvedValue([
+      makeDirent('git-link', 'symlink'),
+      makeDirent('safe.txt', 'file'),
+      makeDirent('secret.txt', 'symlink'),
+    ]);
+
+    const traversalRes = await grepTool.execute({ pattern: 'needle' }, ctx);
+    expect(traversalRes.ok).toBe(true);
+    expect(traversalRes.output).toBe('safe.txt:1: needle safe');
   });
 });

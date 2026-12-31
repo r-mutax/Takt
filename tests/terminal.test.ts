@@ -3,6 +3,7 @@ import {
   ASCII_SYMBOLS,
   UNICODE_SYMBOLS,
   brand,
+  createStreamSanitizer,
   createTerminalStyles,
   danger,
   detectTerminalCapabilities,
@@ -229,5 +230,117 @@ describe('sanitizeTerminalText', () => {
     expect(sanitizeTerminalText(input, { preserveNewlines: true })).toBe(
       'echo 1\necho 2\necho 3  ok',
     );
+  });
+});
+
+describe('createStreamSanitizer', () => {
+  it('strips 7-bit ESC CSI, OSC, DCS, SOS, PM, APC, and standalone sequences across chunk boundaries', () => {
+    const sanitizer = createStreamSanitizer();
+    const payload =
+      'A\x1b[31mB\x1b[0m' +
+      '\x1b]0;spoofed title\x07C' +
+      '\x1b]8;;https://evil.example\x1b\\D\x1b]8;;\x9cE' +
+      '\x1bP+q544e\x1b\\F' +
+      '\x1bXsos-data\x1b\\G' +
+      '\x1b^pm-data\x1b\\H' +
+      '\x1b_apc-data\x1b\\I' +
+      '\x1bcJ\x1b(BK\x1b#8L';
+
+    let out = '';
+    for (const ch of payload) {
+      out += sanitizer.push(ch);
+    }
+    out += sanitizer.flush();
+
+    expect(out).toBe('ABCDEFGHIJKL');
+  });
+
+  it('strips 8-bit C1 CSI, OSC, DCS, SOS, PM, and APC sequences split across chunks', () => {
+    const sanitizer = createStreamSanitizer();
+    const chunks = [
+      'start\x9b',
+      '2J-',
+      '\x9d0;title',
+      '\x9c-',
+      '\x90dcs\x1b',
+      '\\-',
+      '\x98sos',
+      '\x9c-',
+      '\x9epm\x1b',
+      '\\-',
+      '\x9fapc',
+      '\x9cend',
+    ];
+
+    let out = '';
+    for (const chunk of chunks) {
+      out += sanitizer.push(chunk);
+    }
+    out += sanitizer.flush();
+
+    expect(out).toBe('start-----end');
+  });
+
+  it('caps incomplete escape buffer at 64 chars and discards incomplete sequences on overflow and flush()', () => {
+    // Valid 64-char CSI sequence is stripped cleanly
+    const valid64 = createStreamSanitizer();
+    const csi64 = `\x1b[${'1'.repeat(61)}m`;
+    expect(csi64.length).toBe(64);
+    expect(valid64.push(`ok${csi64}done`) + valid64.flush()).toBe('okdone');
+
+    // Unclosed >64-char OSC sequence overflows at 64 chars, discards buffer without leaking ESC, and lets following text stream
+    const overflow = createStreamSanitizer();
+    const unclosedOsc = `pre\x1b]${'a'.repeat(62)}post`;
+    const overflowOut = overflow.push(unclosedOsc) + overflow.flush();
+    expect(overflowOut).toBe('prepost');
+    expect(overflowOut).not.toContain('\x1b');
+
+    // Incomplete sequence <64 chars at end of stream is discarded on flush() and sanitizer resets cleanly
+    const truncated = createStreamSanitizer();
+    expect(truncated.push('hello\x1b[31')).toBe('hello');
+    expect(truncated.flush()).toBe('');
+    expect(truncated.push('next')).toBe('next');
+
+    // Incomplete 8-bit C1 sequence is also discarded on flush()
+    const truncatedC1 = createStreamSanitizer();
+    expect(truncatedC1.push('hi\x9d0;unclosed')).toBe('hi');
+    expect(truncatedC1.flush()).toBe('');
+  });
+
+  it('normalizes cross-chunk CRLF and bare CR to LF via pendingCr and flushes trailing CR', () => {
+    const s1 = createStreamSanitizer();
+    expect(s1.push('line1\r')).toBe('line1');
+    expect(s1.push('\nline2')).toBe('\nline2');
+    expect(s1.flush()).toBe('');
+
+    // Bare CR across chunks prevents line-overwrite spoofing
+    const s2 = createStreamSanitizer();
+    expect(s2.push('echo safe\r')).toBe('echo safe');
+    expect(s2.push('echo evil')).toBe('\necho evil');
+    expect(s2.flush()).toBe('');
+
+    // Trailing CR flushed at end of stream
+    const s3 = createStreamSanitizer();
+    expect(s3.push('tail\r')).toBe('tail');
+    expect(s3.flush()).toBe('\n');
+    expect(s3.flush()).toBe('');
+
+    // CR followed by stripped ESC followed by LF collapses to single LF
+    const s4 = createStreamSanitizer();
+    expect(s4.push('a\r\x1b[31m')).toBe('a');
+    expect(s4.push('\nb')).toBe('\nb');
+    expect(s4.flush()).toBe('');
+
+    // Consecutive CRs emit separate LFs
+    const s5 = createStreamSanitizer();
+    expect(s5.push('a\r\r\nb') + s5.flush()).toBe('a\n\nb');
+  });
+
+  it('preserves tabs, newlines, and Unicode while dropping dangerous C0/DEL/C1 controls', () => {
+    const sanitizer = createStreamSanitizer();
+    const out =
+      sanitizer.push('hello\tworld\n日本語🚀\x00\x07\x08\x0c\x7f\x85end') +
+      sanitizer.flush();
+    expect(out).toBe('hello\tworld\n日本語🚀end');
   });
 });

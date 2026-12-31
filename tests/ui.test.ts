@@ -582,6 +582,36 @@ describe('UI renderer', () => {
     );
     expect(dangerFooter).toContain('\x1b[1;31m50,000/50,000 (100%)\x1b[0m');
     expect(dangerFooter).toContain('stopped: token_budget');
+
+    const plainAborted = formatTurnFooter(
+      {
+        steps: 2,
+        maxSteps: 10,
+        stopReason: 'aborted',
+        turnUsage: baseUsage,
+        sessionTotal: 4205,
+        budget: 50000,
+      },
+      PLAIN_CAPS,
+    );
+    expect(plainAborted).not.toMatch(ANSI_RE);
+    expect(plainAborted).toBe(
+      '[tokens: in=1420, out=285, session=4205 / 50000 (8%) | steps: 2/10 | cancelled]\n',
+    );
+
+    const ttyAborted = formatTurnFooter(
+      {
+        steps: 2,
+        maxSteps: 10,
+        stopReason: 'aborted',
+        turnUsage: baseUsage,
+        sessionTotal: 4205,
+        budget: 50000,
+      },
+      TTY_CAPS,
+    );
+    expect(ttyAborted).toContain('\x1b[33m⚠ cancelled\x1b[0m');
+    expect(ttyAborted).toContain('steps: 2/10');
   });
 
   it('formats errors and unknown command hints with sanitization', () => {

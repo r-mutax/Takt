@@ -54,6 +54,9 @@ export interface GeminiModelsClient {
   generateContent(
     params: GenerateContentParameters,
   ): Promise<GeminiGenerateContentResult>;
+  generateContentStream?(
+    params: GenerateContentParameters,
+  ): Promise<AsyncIterable<GeminiGenerateContentResult>>;
 }
 
 /** Options for constructing a GeminiLlmClient instance. */
@@ -185,6 +188,35 @@ export function extractResponseText(
   return response.text ?? '';
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function createAbortError(signal?: AbortSignal): Error {
+  const reason: unknown = signal?.reason;
+  if (reason instanceof Error && reason.name === 'AbortError') {
+    return reason;
+  }
+  if (isRecord(reason) && reason.name === 'AbortError') {
+    const message =
+      typeof reason.message === 'string' && reason.message.length > 0
+        ? reason.message
+        : 'Operation aborted.';
+    const error = new Error(message);
+    error.name = 'AbortError';
+    return error;
+  }
+  const message =
+    reason instanceof Error && reason.message.length > 0
+      ? reason.message
+      : typeof reason === 'string' && reason.length > 0
+        ? reason
+        : 'Operation aborted.';
+  const error = new Error(message);
+  error.name = 'AbortError';
+  return error;
+}
+
 function redactApiKey(text: string, apiKey: string): string {
   if (!apiKey) {
     return text;
@@ -192,23 +224,177 @@ function redactApiKey(text: string, apiKey: string): string {
   return text.split(apiKey).join('[REDACTED]');
 }
 
-/** Returns an Error with any occurrence of apiKey redacted from its message/stack. */
-export function toSanitizedError(error: unknown, apiKey: string): Error {
-  if (error instanceof Error) {
+interface SanitizedValueResult {
+  value: unknown;
+  changed: boolean;
+}
+
+function sanitizeUnknownValue(
+  value: unknown,
+  apiKey: string,
+  seen: WeakSet<object>,
+): SanitizedValueResult {
+  if (!apiKey) {
+    return { value, changed: false };
+  }
+
+  if (typeof value === 'string') {
+    const redacted = redactApiKey(value, apiKey);
+    return { value: redacted, changed: redacted !== value };
+  }
+
+  if (value instanceof Error) {
+    if (seen.has(value)) {
+      return { value: '[Circular]', changed: true };
+    }
+    const sanitized = sanitizeErrorInternal(value, apiKey, seen);
+    return { value: sanitized, changed: sanitized !== value };
+  }
+
+  if (Array.isArray(value)) {
+    if (seen.has(value)) {
+      return { value: '[Circular]', changed: true };
+    }
+    seen.add(value);
+    try {
+      let changed = false;
+      const next = value.map((item) => {
+        const result = sanitizeUnknownValue(item, apiKey, seen);
+        if (result.changed) {
+          changed = true;
+        }
+        return result.value;
+      });
+      return { value: changed ? next : value, changed };
+    } finally {
+      seen.delete(value);
+    }
+  }
+
+  if (isRecord(value)) {
+    if (seen.has(value)) {
+      return { value: '[Circular]', changed: true };
+    }
+    const proto: unknown = Object.getPrototypeOf(value);
+    const isPlainObject = proto === Object.prototype || proto === null;
+    if (!isPlainObject) {
+      let stringified = '';
+      try {
+        stringified = String(value);
+      } catch {
+        stringified = '';
+      }
+      if (stringified.includes(apiKey)) {
+        return { value: redactApiKey(stringified, apiKey), changed: true };
+      }
+    }
+    seen.add(value);
+    try {
+      let changed = false;
+      const next: Record<string, unknown> = {};
+      for (const [key, entry] of Object.entries(value)) {
+        const sanitizedKey = redactApiKey(key, apiKey);
+        const entryResult = sanitizeUnknownValue(entry, apiKey, seen);
+        if (sanitizedKey !== key || entryResult.changed) {
+          changed = true;
+        }
+        next[sanitizedKey] = entryResult.value;
+      }
+      return { value: changed ? next : value, changed };
+    } finally {
+      seen.delete(value);
+    }
+  }
+
+  return { value, changed: false };
+}
+
+function sanitizeErrorInternal(
+  error: Error,
+  apiKey: string,
+  seen: WeakSet<object>,
+): Error {
+  seen.add(error);
+  try {
+    const sanitizedName = redactApiKey(error.name, apiKey);
     const sanitizedMessage = redactApiKey(error.message, apiKey);
     const stackContainsKey =
       Boolean(apiKey) && Boolean(error.stack?.includes(apiKey));
 
-    if (sanitizedMessage === error.message && !stackContainsKey) {
+    const hasCause = 'cause' in error && error.cause !== undefined;
+    const causeResult = hasCause
+      ? sanitizeUnknownValue(error.cause, apiKey, seen)
+      : undefined;
+
+    if (
+      sanitizedName === error.name &&
+      sanitizedMessage === error.message &&
+      !stackContainsKey &&
+      !causeResult?.changed
+    ) {
       return error;
     }
 
-    const sanitized = new Error(sanitizedMessage);
-    sanitized.name = error.name;
+    if (error instanceof DOMException && !hasCause) {
+      return new DOMException(sanitizedMessage, sanitizedName);
+    }
+
+    const sanitized =
+      causeResult !== undefined
+        ? new Error(sanitizedMessage, { cause: causeResult.value })
+        : new Error(sanitizedMessage);
+    sanitized.name = sanitizedName;
+    return sanitized;
+  } finally {
+    seen.delete(error);
+  }
+}
+
+/**
+ * Returns an Error with any occurrence of apiKey redacted from its message,
+ * stack, and cause, while preserving AbortError identity (including DOMException).
+ */
+export function toSanitizedError(error: unknown, apiKey: string): Error {
+  const seen = new WeakSet<object>();
+
+  if (error instanceof Error) {
+    return sanitizeErrorInternal(error, apiKey, seen);
+  }
+
+  if (isRecord(error) && error.name === 'AbortError') {
+    const rawMessage =
+      typeof error.message === 'string' && error.message.length > 0
+        ? error.message
+        : 'Operation aborted.';
+    const sanitizedMessage = redactApiKey(rawMessage, apiKey);
+    const hasCause = 'cause' in error && error.cause !== undefined;
+    const causeResult = hasCause
+      ? sanitizeUnknownValue(error.cause, apiKey, seen)
+      : undefined;
+    const sanitized =
+      causeResult !== undefined
+        ? new Error(sanitizedMessage, { cause: causeResult.value })
+        : new Error(sanitizedMessage);
+    sanitized.name = 'AbortError';
     return sanitized;
   }
 
   return new Error(redactApiKey(String(error), apiKey));
+}
+
+function extractFunctionCalls(
+  response: GeminiGenerateContentResult,
+): FunctionCallPart[] {
+  return (response.functionCalls ?? [])
+    .filter(
+      (fc): fc is FunctionCall & { name: string } =>
+        typeof fc.name === 'string' && fc.name.length > 0,
+    )
+    .map((fc) => ({
+      type: 'function_call',
+      name: fc.name,
+      args: fc.args ?? {},
+    }));
 }
 
 /** Extracts normalized TokenUsage counts from Gemini usageMetadata. */
@@ -243,37 +429,106 @@ export class GeminiLlmClient implements LlmClient {
 
   /** Executes a single content-generation turn against the Gemini API. */
   async generate(params: LlmGenerateParams): Promise<LlmResponse> {
+    const requestParams: GenerateContentParameters = {
+      model: this.model,
+      contents: toGeminiContents(params.contents),
+      config: {
+        systemInstruction: params.systemInstruction,
+        tools: toGeminiTools(params.tools),
+        ...(params.signal !== undefined ? { abortSignal: params.signal } : {}),
+      },
+    };
+
     try {
-      const response = await this.client.generateContent({
-        model: this.model,
-        contents: toGeminiContents(params.contents),
-        config: {
-          systemInstruction: params.systemInstruction,
-          tools: toGeminiTools(params.tools),
-        },
-      });
+      if (params.signal?.aborted) {
+        throw createAbortError(params.signal);
+      }
 
-      const text = extractResponseText(response);
-      const functionCalls: FunctionCallPart[] = (response.functionCalls ?? [])
-        .filter(
-          (fc): fc is FunctionCall & { name: string } =>
-            typeof fc.name === 'string' && fc.name.length > 0,
-        )
-        .map((fc) => ({
-          type: 'function_call',
-          name: fc.name,
-          args: fc.args ?? {},
-        }));
+      if (
+        params.onTextDelta !== undefined &&
+        typeof this.client.generateContentStream === 'function'
+      ) {
+        return await this.generateStreaming(
+          requestParams,
+          params.onTextDelta,
+          params.signal,
+        );
+      }
 
-      const usage = extractTokenUsage(response);
+      const response = await this.client.generateContent(requestParams);
 
       return {
-        text,
-        functionCalls,
-        usage,
+        text: extractResponseText(response),
+        functionCalls: extractFunctionCalls(response),
+        usage: extractTokenUsage(response),
       };
     } catch (error: unknown) {
       throw toSanitizedError(error, this.apiKey);
     }
+  }
+
+  private async generateStreaming(
+    requestParams: GenerateContentParameters,
+    onTextDelta: (chunk: string) => void,
+    signal?: AbortSignal,
+  ): Promise<LlmResponse> {
+    const generateContentStream = this.client.generateContentStream;
+    if (typeof generateContentStream !== 'function') {
+      throw new Error('generateContentStream is not available.');
+    }
+
+    const stream = await generateContentStream.call(this.client, requestParams);
+    const iterator = stream[Symbol.asyncIterator]();
+
+    const textParts: string[] = [];
+    const functionCalls: FunctionCallPart[] = [];
+    let usage: TokenUsage = {
+      promptTokens: 0,
+      candidatesTokens: 0,
+      totalTokens: 0,
+    };
+
+    while (true) {
+      if (signal?.aborted) {
+        await iterator.return?.();
+        throw createAbortError(signal);
+      }
+
+      const { value: chunk, done } = await iterator.next();
+      if (done) {
+        break;
+      }
+
+      if (signal?.aborted) {
+        await iterator.return?.();
+        throw createAbortError(signal);
+      }
+
+      const delta = extractResponseText(chunk);
+      if (delta.length > 0) {
+        textParts.push(delta);
+        try {
+          onTextDelta(delta);
+        } catch (callbackError: unknown) {
+          await iterator.return?.();
+          throw callbackError;
+        }
+      }
+
+      const chunkCalls = extractFunctionCalls(chunk);
+      if (chunkCalls.length > 0) {
+        functionCalls.push(...chunkCalls);
+      }
+
+      if (chunk.usageMetadata !== undefined) {
+        usage = extractTokenUsage(chunk);
+      }
+    }
+
+    return {
+      text: textParts.join(''),
+      functionCalls,
+      usage,
+    };
   }
 }

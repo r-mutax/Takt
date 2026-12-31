@@ -124,7 +124,7 @@ export type TimelineItem =
       text: string;
       steps: number;
       maxSteps: number;
-      stopReason: 'completed' | 'max_steps' | 'token_budget';
+      stopReason: 'completed' | 'max_steps' | 'token_budget' | 'aborted';
       turnUsage: TokenUsage;
       timestamp: number;
     }

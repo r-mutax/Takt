@@ -52,6 +52,22 @@ function extractGroundingSources(
   return normalizeWebSearchSources(rawSources, MAX_GROUNDING_SOURCES);
 }
 
+function createAbortError(signal?: AbortSignal): Error {
+  const reason: unknown = signal?.reason;
+  const message =
+    reason instanceof Error && reason.message.length > 0
+      ? reason.message
+      : typeof reason === 'string' && reason.length > 0
+        ? reason
+        : 'Operation aborted.';
+  const error =
+    reason !== undefined
+      ? new Error(message, { cause: reason })
+      : new Error(message);
+  error.name = 'AbortError';
+  return error;
+}
+
 /**
  * Isolated Gemini search adapter using Google Search grounding without workspace tools.
  */
@@ -88,6 +104,10 @@ export class GeminiWebSearchClient implements WebSearchClient {
     const tools: GeminiTool[] = [{ googleSearch: {} }];
 
     try {
+      if (params.signal?.aborted) {
+        throw createAbortError(params.signal);
+      }
+
       const response = await this.client.generateContent({
         model: this.model,
         contents: [{ role: 'user', parts: [{ text: query }] }],
@@ -95,6 +115,7 @@ export class GeminiWebSearchClient implements WebSearchClient {
           systemInstruction: WEB_SEARCH_SYSTEM_INSTRUCTION,
           tools,
           maxOutputTokens: this.maxOutputTokens,
+          ...(params.signal !== undefined ? { abortSignal: params.signal } : {}),
         },
       });
 

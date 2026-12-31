@@ -26,7 +26,7 @@ export interface StartupBannerParams {
 export interface TurnFooterParams {
   steps: number;
   maxSteps: number;
-  stopReason: 'completed' | 'max_steps' | 'token_budget';
+  stopReason: 'completed' | 'max_steps' | 'token_budget' | 'aborted';
   turnUsage: TokenUsage;
   sessionTotal: number;
   budget: number;
@@ -399,6 +399,20 @@ export function formatConfirmPrompt(
   return `  ${styles.danger(`Approve ${safeToolName}? [y/N]: `)}`;
 }
 
+function formatStopStatus(
+  stopReason: TurnFooterParams['stopReason'],
+): string | undefined {
+  switch (stopReason) {
+    case 'completed':
+      return undefined;
+    case 'aborted':
+      return 'cancelled';
+    case 'max_steps':
+    case 'token_budget':
+      return `stopped: ${stopReason}`;
+  }
+}
+
 /** Formats the per-turn token, step, and abnormal stop-reason footer. */
 export function formatTurnFooter(
   params: TurnFooterParams,
@@ -408,12 +422,10 @@ export function formatTurnFooter(
     params.budget > 0
       ? Math.round((params.sessionTotal / params.budget) * 100)
       : 0;
+  const stopStatus = formatStopStatus(params.stopReason);
 
   if (!caps.colorEnabled) {
-    const stopSuffix =
-      params.stopReason !== 'completed'
-        ? ` | stopped: ${params.stopReason}`
-        : '';
+    const stopSuffix = stopStatus !== undefined ? ` | ${stopStatus}` : '';
     return `[tokens: in=${params.turnUsage.promptTokens}, out=${params.turnUsage.candidatesTokens}, session=${params.sessionTotal} / ${params.budget} (${percent}%) | steps: ${params.steps}/${params.maxSteps}${stopSuffix}]\n`;
   }
 
@@ -436,8 +448,8 @@ export function formatTurnFooter(
   }
 
   const stopPrefix =
-    params.stopReason !== 'completed'
-      ? `${styles.warn(`${sym.warn} stopped: ${params.stopReason}`)}${styles.muted(sep)}`
+    stopStatus !== undefined
+      ? `${styles.warn(`${sym.warn} ${stopStatus}`)}${styles.muted(sep)}`
       : '';
 
   const rule = styles.muted(sym.rule.repeat(2));

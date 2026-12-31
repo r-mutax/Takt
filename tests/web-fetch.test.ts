@@ -334,4 +334,45 @@ describe('createWebFetchTool', () => {
     expect(allowed.ok).toBe(true);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('short-circuits immediately without calling transport when ctx.signal is pre-aborted', async () => {
+    const { transport, fetchSpy } = createMockTransport(vi.fn());
+    const tool = createWebFetchTool(transport);
+
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await tool.execute(
+      { url: 'https://example.com/docs' },
+      { ...DEFAULT_CTX, signal: controller.signal },
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.output).toMatch(/^Error:.*abort/i);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('forwards ctx.signal to transport.fetch and wraps AbortError cleanly', async () => {
+    const controller = new AbortController();
+    const { transport, fetchSpy } = createMockTransport(async ({ signal }) => {
+      expect(signal).toBe(controller.signal);
+      controller.abort();
+      const err = new Error('Operation aborted.');
+      err.name = 'AbortError';
+      throw err;
+    });
+    const tool = createWebFetchTool(transport);
+
+    const result = await tool.execute(
+      { url: 'https://example.com/docs' },
+      { ...DEFAULT_CTX, signal: controller.signal },
+    );
+
+    expect(fetchSpy).toHaveBeenCalledWith({
+      url: 'https://example.com/docs',
+      signal: controller.signal,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.output).toBe('Error: Web fetch failed: Operation aborted.');
+  });
 });

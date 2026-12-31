@@ -72,6 +72,8 @@ export interface LlmGenerateParams {
   systemInstruction: string;
   contents: ConversationMessage[];
   tools: ToolDefinition[];
+  signal?: AbortSignal;
+  onTextDelta?: (chunk: string) => void;
 }
 
 /** Normalized output returned by an LlmClient. */
@@ -90,6 +92,7 @@ export interface LlmClient {
 export interface ToolContext {
   workspaceRoot: string;
   remainingTokenBudget?: number;
+  signal?: AbortSignal;
 }
 
 /** Standardized outcome returned by a tool execution. */
@@ -118,6 +121,7 @@ export interface Tool {
 export type ConfirmHandler = (
   toolName: string,
   args: Record<string, unknown>,
+  signal?: AbortSignal,
 ) => Promise<boolean>;
 
 /** Runtime configuration resolved from CLI flags, environment, .env, and defaults. */
@@ -135,6 +139,7 @@ export interface TaktConfig {
   webSearch: boolean;
   webFetch: boolean;
   prompt?: string;
+  resume?: string;
   showHelp: boolean;
   noColor: boolean;
   showVersion: boolean;

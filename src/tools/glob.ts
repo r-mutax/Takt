@@ -3,13 +3,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Tool, ToolContext, ToolResult } from '../types.js';
 import { compileGlob } from './glob-matcher.js';
-import { isProtectedEnvFile, resolveWorkspacePath } from './workspace-path.js';
+import { inspectWorkspaceTarget, loadWorkspaceIgnore } from './workspace-ignore.js';
 
 const DEFAULT_MAX_RESULTS = 100;
 const MAX_RESULTS_LIMIT = 200;
 const MAX_ENTRIES_SCANNED = 5000;
 const MAX_SCAN_MS = 5000;
-const IGNORED_NAMES = new Set(['.git', 'node_modules', 'dist']);
 
 type StopReason = 'maxResults' | 'maxEntries' | 'maxTime';
 
@@ -44,7 +43,7 @@ export function createGlobTool(options: CreateGlobToolOptions = {}): Tool {
     definition: {
       name: 'glob',
       description:
-        'Find workspace files matching a POSIX glob pattern (*, ?, **, flat {a,b}), ignoring .git, node_modules, dist, and .env files.',
+        'Find workspace files matching a POSIX glob pattern (*, ?, **, flat {a,b}), respecting .gitignore/.taktignore and excluding .git and protected .env files.',
       parameters: {
         type: 'object',
         properties: {
@@ -109,20 +108,28 @@ export function createGlobTool(options: CreateGlobToolOptions = {}): Tool {
       }
 
       const resolvedRoot = path.resolve(ctx.workspaceRoot);
-      let startDir: string;
+      let realRoot: string | undefined;
       try {
-        startDir = resolveWorkspacePath(resolvedRoot, targetPath);
-      } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : String(error);
-        return { ok: false, output: `Error: ${message}` };
+        realRoot = await fs.realpath(resolvedRoot);
+      } catch {
+        realRoot = undefined;
       }
 
-      if (isProtectedEnvFile(startDir)) {
+      const startInspection = await inspectWorkspaceTarget(
+        resolvedRoot,
+        targetPath,
+        realRoot,
+      );
+      if (startInspection.status === 'blocked') {
+        return { ok: false, output: `Error: ${startInspection.error}` };
+      }
+      if (startInspection.status === 'missing') {
         return {
           ok: false,
-          output: 'Error: Searching .env files is blocked for security reasons.',
+          output: `Error: Path "${targetPath}" does not exist.`,
         };
       }
+      const startDir = startInspection.resolvedPath;
 
       let startStats;
       try {
@@ -147,10 +154,23 @@ export function createGlobTool(options: CreateGlobToolOptions = {}): Tool {
         return { ok: false, output: `Error: ${message}` };
       }
 
+      const ignoreMatcher = await loadWorkspaceIgnore(resolvedRoot);
+
       const startTime = now();
       const matches: string[] = [];
       let entriesScanned = 0;
       let stopReason: StopReason | null = null;
+
+      const tryMatchFile = (filePath: string, relPosix: string): void => {
+        const relToStart = toPosixRelative(startDir, filePath);
+        if (!matcher.matches(relToStart)) {
+          return;
+        }
+        matches.push(relPosix);
+        if (matches.length >= maxResults) {
+          stopReason = 'maxResults';
+        }
+      };
 
       const processEntries = async (
         currentDir: string,
@@ -166,36 +186,35 @@ export function createGlobTool(options: CreateGlobToolOptions = {}): Tool {
             stopReason = 'maxTime';
             return;
           }
-          if (IGNORED_NAMES.has(entry.name)) {
-            continue;
-          }
-          if (entriesScanned >= MAX_ENTRIES_SCANNED) {
-            stopReason = 'maxEntries';
-            return;
-          }
-          entriesScanned += 1;
-
           const fullPath = path.join(currentDir, entry.name);
+          const relPosix = toPosixRelative(resolvedRoot, fullPath);
 
           // Check symlink before directory so symlinked dirs and Windows junctions never recurse.
           if (entry.isSymbolicLink()) {
+            if (ignoreMatcher.isEntryIgnored(relPosix, false)) {
+              continue;
+            }
+            if (entriesScanned >= MAX_ENTRIES_SCANNED) {
+              stopReason = 'maxEntries';
+              return;
+            }
+            entriesScanned += 1;
+
             try {
-              const safePath = resolveWorkspacePath(resolvedRoot, fullPath);
-              if (isProtectedEnvFile(safePath)) {
+              const entryInspection = await inspectWorkspaceTarget(
+                resolvedRoot,
+                fullPath,
+                realRoot,
+              );
+              if (entryInspection.status !== 'ok') {
                 continue;
               }
+              const safePath = entryInspection.resolvedPath;
               const stats = await fs.stat(safePath);
               if (!stats.isFile()) {
                 continue;
               }
-              const relToStart = toPosixRelative(startDir, safePath);
-              if (matcher.matches(relToStart)) {
-                matches.push(toPosixRelative(resolvedRoot, safePath));
-                if (matches.length >= maxResults) {
-                  stopReason = 'maxResults';
-                  return;
-                }
-              }
+              tryMatchFile(safePath, toPosixRelative(resolvedRoot, safePath));
             } catch {
               continue;
             }
@@ -203,6 +222,15 @@ export function createGlobTool(options: CreateGlobToolOptions = {}): Tool {
           }
 
           if (entry.isDirectory()) {
+            if (ignoreMatcher.isEntryIgnored(relPosix, true)) {
+              continue;
+            }
+            if (entriesScanned >= MAX_ENTRIES_SCANNED) {
+              stopReason = 'maxEntries';
+              return;
+            }
+            entriesScanned += 1;
+
             if (now() - startTime >= MAX_SCAN_MS) {
               stopReason = 'maxTime';
               return;
@@ -217,24 +245,23 @@ export function createGlobTool(options: CreateGlobToolOptions = {}): Tool {
             continue;
           }
 
+          if (ignoreMatcher.isEntryIgnored(relPosix, false)) {
+            continue;
+          }
+          if (entriesScanned >= MAX_ENTRIES_SCANNED) {
+            stopReason = 'maxEntries';
+            return;
+          }
+          entriesScanned += 1;
+
           try {
-            if (isProtectedEnvFile(fullPath)) {
-              continue;
-            }
             if (!entry.isFile()) {
               const stats = await fs.stat(fullPath);
               if (!stats.isFile()) {
                 continue;
               }
             }
-            const relToStart = toPosixRelative(startDir, fullPath);
-            if (matcher.matches(relToStart)) {
-              matches.push(toPosixRelative(resolvedRoot, fullPath));
-              if (matches.length >= maxResults) {
-                stopReason = 'maxResults';
-                return;
-              }
-            }
+            tryMatchFile(fullPath, relPosix);
           } catch {
             continue;
           }

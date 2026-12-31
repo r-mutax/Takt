@@ -76,7 +76,27 @@ REPL 内で使えるスラッシュコマンド:
 | `/usage` | 直前ターンおよびセッション累計のトークン使用量と残予算を表示 |
 | `/clear` | 会話履歴をクリア（セッション累計トークン数は保持） |
 | `/compact [focus]` | 会話履歴を要約してコンテキストを圧縮（任意で焦点プロンプトを指定可） |
+| `/save [name] [--force]` | 会話履歴を `.takt/sessions/<name>.json` に保存（`name` 省略時は `latest`、既存時は `--force` が必要） |
+| `/load [name]` | 保存済みセッション一覧を表示、または指定セッションの会話履歴を復元（トークン累計は引き継がない） |
 | `/exit` | REPL を終了（エイリアス: `/quit`） |
+
+### セッションの保存と再開 (`--resume`, `/save`, `/load`)
+
+会話履歴はワークスペース内の `.takt/sessions/<name>.json` にオプトインで保存されます（初回保存時に `.takt/.gitignore` が自動作成され、Git への誤コミットを防ぎます）。
+
+```bash
+# 対話セッションを保存・一覧・復元
+takt> /save my-task
+takt> /load
+takt> /load my-task
+
+# 保存済みセッションを復元して起動（-p / REPL 両対応）
+takt --resume my-task
+takt --resume my-task -p "続きの作業を要約して"
+```
+
+- `/load` および `--resume` は会話履歴のみを復元し、現在の `TokenTracker`（残予算）や `--mode` / `--preset` は上書きしません。
+- セッションサイズが `64 KiB` を超える場合や生ツール呼び出し履歴を含む場合、または復元時の概算トークン数が `--token-budget` の 50% を超える場合は `/compact` の実行を推奨する警告が表示されます（ハード上限は `256 KiB`）。
 
 ### CLI オプション一覧
 
@@ -94,6 +114,7 @@ REPL 内で使えるスラッシュコマンド:
 | `--max-steps <n>` | 1 ターンあたりの最大ツール呼び出しステップ数 | `10` |
 | `--token-budget <n>` | セッション全体のトークン予算上限 | `50000` |
 | `--max-output-chars <n>` | 切り詰め前のツール出力最大文字数 | `8000` |
+| `--resume <name>` | `.takt/sessions/<name>.json` から会話履歴を復元して開始（`-p` / REPL 両対応） | - |
 | `-y, --yes` | `write_file` / `edit_file` / `run_command` / `web_search`（`--web-search` 有効時） / `web_fetch`（`--web-fetch` 有効時）の実行確認を自動承認 | `false` |
 | `--no-color` | カラー出力（ANSI エスケープシーケンス）を無効化 | `false` |
 | `-v, --version` | バージョン番号を表示して終了 | `false` |

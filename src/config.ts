@@ -135,6 +135,7 @@ export function loadConfig(
   let noColor = false;
   let showVersion = false;
   let prompt: string | undefined;
+  let resume: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -254,6 +255,17 @@ export function loadConfig(
       continue;
     }
 
+    if (arg === '--resume') {
+      resume = parseNonEmptyString(readFlagValue(argv, i, arg), arg);
+      i++;
+      continue;
+    }
+
+    if (arg.startsWith('--resume=')) {
+      resume = parseNonEmptyString(arg.slice('--resume='.length), '--resume');
+      continue;
+    }
+
     if (arg.startsWith('-')) {
       throw new Error(`Unknown flag: ${arg}`);
     }
@@ -283,6 +295,10 @@ export function loadConfig(
 
   if (prompt !== undefined) {
     config.prompt = prompt;
+  }
+
+  if (resume !== undefined) {
+    config.resume = resume;
   }
 
   return config;

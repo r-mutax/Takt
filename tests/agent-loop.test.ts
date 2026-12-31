@@ -3,6 +3,7 @@ import {
   AgentLoop,
   COMPACTION_SYSTEM_INSTRUCTION,
   DEFAULT_SYSTEM_INSTRUCTION,
+  isAbortError,
   MAX_COMPACT_FOCUS_CHARS,
   MAX_COMPACT_PART_CHARS,
   MAX_COMPACT_TRANSCRIPT_CHARS,
@@ -1567,6 +1568,894 @@ describe('AgentLoop', () => {
         'user',
         'model',
       ]);
+    });
+  });
+
+  describe('streaming and AbortSignal cancellation', () => {
+    it('detects aborts via isAbortError for signal.aborted, Error, DOMException, and AbortError-shaped objects', () => {
+      const activeController = new AbortController();
+      const abortedController = new AbortController();
+      abortedController.abort();
+
+      expect(isAbortError(new Error('generic'), abortedController.signal)).toBe(
+        true,
+      );
+      expect(isAbortError(undefined, abortedController.signal)).toBe(true);
+
+      const namedErr = new Error('cancelled');
+      namedErr.name = 'AbortError';
+      expect(isAbortError(namedErr, activeController.signal)).toBe(true);
+      expect(isAbortError(namedErr)).toBe(true);
+
+      expect(
+        isAbortError(new DOMException('aborted', 'AbortError')),
+      ).toBe(true);
+      expect(isAbortError({ name: 'AbortError' })).toBe(true);
+
+      expect(
+        isAbortError(new Error('network failure'), activeController.signal),
+      ).toBe(false);
+      expect(
+        isAbortError(new DOMException('timeout', 'TimeoutError')),
+      ).toBe(false);
+      expect(isAbortError(null, activeController.signal)).toBe(false);
+      expect(isAbortError('AbortError')).toBe(false);
+    });
+
+    it('forwards onTextDelta and signal to llm.generate in runTurn, but omits onTextDelta in compactHistory', async () => {
+      const deltas: string[] = [];
+      const observedCalls: LlmGenerateParams[] = [];
+      let callCount = 0;
+
+      const streamingLlm: LlmClient = {
+        async generate(params: LlmGenerateParams): Promise<LlmResponse> {
+          observedCalls.push(params);
+          callCount++;
+          if (callCount === 1) {
+            params.onTextDelta?.('Hello ');
+            params.onTextDelta?.('world!');
+            return {
+              text: 'Hello world!',
+              functionCalls: [],
+              usage: { promptTokens: 20, candidatesTokens: 10, totalTokens: 30 },
+            };
+          }
+          return {
+            text: 'Compact summary',
+            functionCalls: [],
+            usage: { promptTokens: 30, candidatesTokens: 10, totalTokens: 40 },
+          };
+        },
+      };
+
+      const onTextDelta = (chunk: string): void => {
+        deltas.push(chunk);
+      };
+      const controller = new AbortController();
+      const loop = new AgentLoop({
+        llm: streamingLlm,
+        registry: new ToolRegistry([]),
+        tracker: new TokenTracker(5000),
+        workspaceRoot: 'C:\\workspace',
+        maxSteps: 5,
+        confirm: async () => true,
+        callbacks: { onTextDelta },
+      });
+
+      const turnResult = await loop.runTurn('Greet me', {
+        signal: controller.signal,
+      });
+      expect(turnResult.stopReason).toBe('completed');
+      expect(turnResult.answer).toBe('Hello world!');
+      expect(deltas).toEqual(['Hello ', 'world!']);
+      expect(observedCalls[0]?.onTextDelta).toBe(onTextDelta);
+      expect(observedCalls[0]?.signal).toBe(controller.signal);
+
+      const compactController = new AbortController();
+      const compactResult = await loop.compactHistory('focus', {
+        signal: compactController.signal,
+      });
+      expect(compactResult.compacted).toBe(true);
+      expect(observedCalls[1]?.signal).toBe(compactController.signal);
+      expect(observedCalls[1]?.onTextDelta).toBeUndefined();
+      expect('onTextDelta' in (observedCalls[1] ?? {})).toBe(false);
+    });
+
+    it('returns aborted immediately without calling LLM or mutating history when signal is pre-aborted', async () => {
+      const { llm, calls } = createQueuedLlm([
+        {
+          text: 'Prior turn answer',
+          functionCalls: [],
+          usage: { promptTokens: 15, candidatesTokens: 5, totalTokens: 20 },
+        },
+      ]);
+      const tracker = new TokenTracker(5000);
+      const loop = new AgentLoop({
+        llm,
+        registry: new ToolRegistry([]),
+        tracker,
+        workspaceRoot: 'C:\\workspace',
+        maxSteps: 5,
+        confirm: async () => true,
+      });
+
+      await loop.runTurn('Prior turn');
+      const historyBefore = [...loop.history];
+
+      const controller = new AbortController();
+      controller.abort();
+
+      const result = await loop.runTurn('Cancelled turn', {
+        signal: controller.signal,
+      });
+
+      expect(result).toEqual({
+        answer: 'Turn cancelled.',
+        steps: 0,
+        stopReason: 'aborted',
+        turnUsage: { promptTokens: 0, candidatesTokens: 0, totalTokens: 0 },
+        cumulativeUsage: {
+          promptTokens: 15,
+          candidatesTokens: 5,
+          totalTokens: 20,
+        },
+      });
+      expect(calls).toHaveLength(1);
+      expect(loop.history).toEqual(historyBefore);
+    });
+
+    it('rolls back partial turn history on LLM AbortError while preserving completed-step token usage and invoking onLlmEnd', async () => {
+      const events: string[] = [];
+      const readTool = createStubTool('read_file', false, async () => ({
+        ok: true,
+        output: 'file contents',
+      }));
+      const tracker = new TokenTracker(5000);
+      const controller = new AbortController();
+      let llmCalls = 0;
+
+      const llm: LlmClient = {
+        async generate(): Promise<LlmResponse> {
+          llmCalls++;
+          if (llmCalls === 1) {
+            return {
+              text: 'Baseline reply',
+              functionCalls: [],
+              usage: { promptTokens: 10, candidatesTokens: 5, totalTokens: 15 },
+            };
+          }
+          if (llmCalls === 2) {
+            return {
+              functionCalls: [
+                {
+                  type: 'function_call',
+                  name: 'read_file',
+                  args: { input: 'a.ts' },
+                },
+              ],
+              usage: { promptTokens: 40, candidatesTokens: 15, totalTokens: 55 },
+            };
+          }
+          controller.abort();
+          throw new DOMException('Request aborted', 'AbortError');
+        },
+      };
+
+      const loop = new AgentLoop({
+        llm,
+        registry: new ToolRegistry([readTool]),
+        tracker,
+        workspaceRoot: 'C:\\workspace',
+        maxSteps: 5,
+        confirm: async () => true,
+        callbacks: {
+          onLlmStart: (step, maxSteps) => {
+            events.push(`start:${step}/${maxSteps}`);
+          },
+          onLlmEnd: (step) => {
+            events.push(`end:${step}`);
+          },
+        },
+      });
+
+      await loop.runTurn('Baseline');
+      const baselineHistory = [...loop.history];
+
+      const result = await loop.runTurn('Multi-step interrupted', {
+        signal: controller.signal,
+      });
+
+      expect(result).toEqual({
+        answer: 'Turn cancelled.',
+        steps: 1,
+        stopReason: 'aborted',
+        turnUsage: { promptTokens: 40, candidatesTokens: 15, totalTokens: 55 },
+        cumulativeUsage: {
+          promptTokens: 50,
+          candidatesTokens: 20,
+          totalTokens: 70,
+        },
+      });
+      expect(loop.history).toEqual(baselineHistory);
+      expect(tracker.cumulative).toEqual({
+        promptTokens: 50,
+        candidatesTokens: 20,
+        totalTokens: 70,
+      });
+      expect(events).toEqual([
+        'start:1/5',
+        'end:1',
+        'start:1/5',
+        'end:1',
+        'start:2/5',
+        'end:2',
+      ]);
+    });
+
+    it('stops after llm.generate resolves if signal became aborted without executing tools', async () => {
+      const toolSpy = vi.fn(async () => ({ ok: true, output: 'should not run' }));
+      const controller = new AbortController();
+      const tracker = new TokenTracker(5000);
+      const llm: LlmClient = {
+        async generate(): Promise<LlmResponse> {
+          controller.abort();
+          return {
+            functionCalls: [
+              { type: 'function_call', name: 'read_file', args: { input: 'x' } },
+            ],
+            usage: { promptTokens: 30, candidatesTokens: 10, totalTokens: 40 },
+          };
+        },
+      };
+
+      const loop = new AgentLoop({
+        llm,
+        registry: new ToolRegistry([createStubTool('read_file', false, toolSpy)]),
+        tracker,
+        workspaceRoot: 'C:\\workspace',
+        maxSteps: 5,
+        confirm: async () => true,
+      });
+
+      const result = await loop.runTurn('Inspect x', {
+        signal: controller.signal,
+      });
+
+      expect(result.stopReason).toBe('aborted');
+      expect(result.answer).toBe('Turn cancelled.');
+      expect(result.steps).toBe(1);
+      expect(result.turnUsage).toEqual({
+        promptTokens: 30,
+        candidatesTokens: 10,
+        totalTokens: 40,
+      });
+      expect(toolSpy).not.toHaveBeenCalled();
+      expect(loop.history).toEqual([]);
+    });
+
+    it('aborts cleanly during confirm without recording false User denied or firing onToolResult', async () => {
+      const writeSpy = vi.fn(async () => ({ ok: true, output: 'wrote' }));
+      const onToolResult = vi.fn();
+      const controller = new AbortController();
+      let observedConfirmSignal: AbortSignal | undefined;
+
+      const confirm: ConfirmHandler = vi.fn(async (_name, _args, signal) => {
+        observedConfirmSignal = signal;
+        controller.abort();
+        // Simulate readline/UI adapter returning false when prompt is aborted
+        return false;
+      });
+
+      const { llm } = createQueuedLlm([
+        {
+          functionCalls: [
+            {
+              type: 'function_call',
+              name: 'write_file',
+              args: { input: 'out.txt' },
+            },
+          ],
+          usage: { promptTokens: 45, candidatesTokens: 15, totalTokens: 60 },
+        },
+      ]);
+
+      const tracker = new TokenTracker(5000);
+      const loop = new AgentLoop({
+        llm,
+        registry: new ToolRegistry([
+          createStubTool('write_file', true, writeSpy, 'write'),
+        ]),
+        tracker,
+        workspaceRoot: 'C:\\workspace',
+        maxSteps: 5,
+        confirm,
+        callbacks: { onToolResult },
+      });
+
+      const result = await loop.runTurn('Write out.txt', {
+        signal: controller.signal,
+      });
+
+      expect(result).toEqual({
+        answer: 'Turn cancelled.',
+        steps: 1,
+        stopReason: 'aborted',
+        turnUsage: { promptTokens: 45, candidatesTokens: 15, totalTokens: 60 },
+        cumulativeUsage: {
+          promptTokens: 45,
+          candidatesTokens: 15,
+          totalTokens: 60,
+        },
+      });
+      expect(observedConfirmSignal).toBe(controller.signal);
+      expect(writeSpy).not.toHaveBeenCalled();
+      expect(onToolResult).not.toHaveBeenCalled();
+      expect(loop.history).toEqual([]);
+
+      // Also verify confirm rejecting with AbortError behaves identically
+      const rejectController = new AbortController();
+      const rejectConfirm: ConfirmHandler = vi.fn(async () => {
+        rejectController.abort();
+        throw new DOMException('Prompt aborted', 'AbortError');
+      });
+      const { llm: llm2 } = createQueuedLlm([
+        {
+          functionCalls: [
+            {
+              type: 'function_call',
+              name: 'write_file',
+              args: { input: 'out2.txt' },
+            },
+          ],
+          usage: { promptTokens: 20, candidatesTokens: 5, totalTokens: 25 },
+        },
+      ]);
+      const loop2 = new AgentLoop({
+        llm: llm2,
+        registry: new ToolRegistry([
+          createStubTool('write_file', true, writeSpy, 'write'),
+        ]),
+        tracker: new TokenTracker(5000),
+        workspaceRoot: 'C:\\workspace',
+        maxSteps: 5,
+        confirm: rejectConfirm,
+        callbacks: { onToolResult },
+      });
+
+      const result2 = await loop2.runTurn('Write out2.txt', {
+        signal: rejectController.signal,
+      });
+      expect(result2.stopReason).toBe('aborted');
+      expect(result2.answer).toBe('Turn cancelled.');
+      expect(writeSpy).not.toHaveBeenCalled();
+      expect(onToolResult).not.toHaveBeenCalled();
+      expect(loop2.history).toEqual([]);
+    });
+
+    it('forwards ToolContext.signal and skips onToolResult and tool usage when aborted during tool execution', async () => {
+      const controller = new AbortController();
+      let observedToolSignal: AbortSignal | undefined;
+      const onToolResult = vi.fn();
+
+      const searchSpy = vi.fn(
+        async (_args: Record<string, unknown>, ctx: ToolContext) => {
+          observedToolSignal = ctx.signal;
+          controller.abort();
+          return {
+            ok: true,
+            output: 'partial search',
+            usage: { promptTokens: 99, candidatesTokens: 1, totalTokens: 100 },
+          };
+        },
+      );
+      const secondSpy = vi.fn(async () => ({
+        ok: true,
+        output: 'should never run',
+      }));
+
+      const { llm } = createQueuedLlm([
+        {
+          functionCalls: [
+            {
+              type: 'function_call',
+              name: 'web_search',
+              args: { input: 'query' },
+            },
+            {
+              type: 'function_call',
+              name: 'read_file',
+              args: { input: 'next.ts' },
+            },
+          ],
+          usage: { promptTokens: 50, candidatesTokens: 10, totalTokens: 60 },
+        },
+      ]);
+
+      const tracker = new TokenTracker(5000);
+      const loop = new AgentLoop({
+        llm,
+        registry: new ToolRegistry([
+          createStubTool('web_search', false, searchSpy, 'network'),
+          createStubTool('read_file', false, secondSpy, 'read'),
+        ]),
+        tracker,
+        workspaceRoot: 'C:\\workspace',
+        maxSteps: 5,
+        confirm: async () => true,
+        callbacks: { onToolResult },
+      });
+
+      const result = await loop.runTurn('Search and read', {
+        signal: controller.signal,
+      });
+
+      expect(observedToolSignal).toBe(controller.signal);
+      expect(searchSpy).toHaveBeenCalledTimes(1);
+      expect(secondSpy).not.toHaveBeenCalled();
+      expect(onToolResult).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        answer: 'Turn cancelled.',
+        steps: 1,
+        stopReason: 'aborted',
+        turnUsage: { promptTokens: 50, candidatesTokens: 10, totalTokens: 60 },
+        cumulativeUsage: {
+          promptTokens: 50,
+          candidatesTokens: 10,
+          totalTokens: 60,
+        },
+      });
+      expect(tracker.cumulative.totalTokens).toBe(60);
+      expect(loop.history).toEqual([]);
+    });
+
+    it('detects abort when tool throws AbortError wrapped by ToolRegistry without firing onToolResult', async () => {
+      const controller = new AbortController();
+      const onToolResult = vi.fn();
+      const throwingTool = createStubTool(
+        'run_command',
+        false,
+        async () => {
+          controller.abort();
+          throw new DOMException('Process aborted', 'AbortError');
+        },
+        'exec',
+      );
+
+      const { llm } = createQueuedLlm([
+        {
+          functionCalls: [
+            {
+              type: 'function_call',
+              name: 'run_command',
+              args: { input: 'sleep 10' },
+            },
+          ],
+          usage: { promptTokens: 30, candidatesTokens: 10, totalTokens: 40 },
+        },
+      ]);
+
+      const loop = new AgentLoop({
+        llm,
+        registry: new ToolRegistry([throwingTool]),
+        tracker: new TokenTracker(5000),
+        workspaceRoot: 'C:\\workspace',
+        maxSteps: 5,
+        confirm: async () => true,
+        callbacks: { onToolResult },
+      });
+
+      const result = await loop.runTurn('Run long command', {
+        signal: controller.signal,
+      });
+
+      expect(result.stopReason).toBe('aborted');
+      expect(result.answer).toBe('Turn cancelled.');
+      expect(onToolResult).not.toHaveBeenCalled();
+      expect(loop.history).toEqual([]);
+    });
+
+    it('leaves history untouched and returns reason aborted when compactHistory is pre-aborted or aborted mid-call', async () => {
+      const events: string[] = [];
+      const controller = new AbortController();
+      let llmCalls = 0;
+
+      const llm: LlmClient = {
+        async generate(params: LlmGenerateParams): Promise<LlmResponse> {
+          llmCalls++;
+          if (llmCalls === 1) {
+            return {
+              text: 'Initial answer',
+              functionCalls: [],
+              usage: { promptTokens: 25, candidatesTokens: 5, totalTokens: 30 },
+            };
+          }
+          expect(params.onTextDelta).toBeUndefined();
+          if (llmCalls === 2) {
+            controller.abort();
+            throw new DOMException('Compaction aborted', 'AbortError');
+          }
+          // Non-abort-aware response resolving after abort
+          controller2.abort();
+          return {
+            text: 'Ignored summary',
+            functionCalls: [],
+            usage: { promptTokens: 40, candidatesTokens: 10, totalTokens: 50 },
+          };
+        },
+      };
+
+      const controller2 = new AbortController();
+      const tracker = new TokenTracker(5000);
+      const loop = new AgentLoop({
+        llm,
+        registry: new ToolRegistry([]),
+        tracker,
+        workspaceRoot: 'C:\\workspace',
+        maxSteps: 5,
+        confirm: async () => true,
+        callbacks: {
+          onLlmStart: (step, maxSteps) => {
+            events.push(`start:${step}/${maxSteps}`);
+          },
+          onLlmEnd: (step) => {
+            events.push(`end:${step}`);
+          },
+          onTextDelta: () => {
+            events.push('delta');
+          },
+        },
+      });
+
+      await loop.runTurn('Initial question');
+      const historyBefore = [...loop.history];
+
+      // Pre-aborted signal: LLM is never called
+      const preAborted = new AbortController();
+      preAborted.abort();
+      const preResult = await loop.compactHistory('focus', {
+        signal: preAborted.signal,
+      });
+      expect(preResult).toEqual({
+        compacted: false,
+        reason: 'aborted',
+        previousMessageCount: 2,
+        currentMessageCount: 2,
+        usage: { promptTokens: 0, candidatesTokens: 0, totalTokens: 0 },
+        cumulativeUsage: {
+          promptTokens: 25,
+          candidatesTokens: 5,
+          totalTokens: 30,
+        },
+      });
+      expect(llmCalls).toBe(1);
+      expect(loop.history).toEqual(historyBefore);
+
+      // Aborted mid-LLM (throws AbortError)
+      const midResult = await loop.compactHistory('focus', {
+        signal: controller.signal,
+      });
+      expect(midResult).toEqual({
+        compacted: false,
+        reason: 'aborted',
+        previousMessageCount: 2,
+        currentMessageCount: 2,
+        usage: { promptTokens: 0, candidatesTokens: 0, totalTokens: 0 },
+        cumulativeUsage: {
+          promptTokens: 25,
+          candidatesTokens: 5,
+          totalTokens: 30,
+        },
+      });
+      expect(loop.history).toEqual(historyBefore);
+
+      // Aborted right as LLM resolves (history still untouched, completed LLM usage recorded)
+      const postResult = await loop.compactHistory('focus', {
+        signal: controller2.signal,
+      });
+      expect(postResult).toEqual({
+        compacted: false,
+        reason: 'aborted',
+        previousMessageCount: 2,
+        currentMessageCount: 2,
+        usage: { promptTokens: 40, candidatesTokens: 10, totalTokens: 50 },
+        cumulativeUsage: {
+          promptTokens: 65,
+          candidatesTokens: 15,
+          totalTokens: 80,
+        },
+      });
+      expect(loop.history).toEqual(historyBefore);
+      expect(events).toEqual([
+        'start:1/5',
+        'end:1',
+        'start:1/1',
+        'end:1',
+        'start:1/1',
+        'end:1',
+      ]);
+    });
+  });
+
+  describe('restoreHistory', () => {
+    it('validates, deep-clones, and restores text and tool-call history without mutating TokenTracker', async () => {
+      const { llm, calls } = createQueuedLlm([
+        {
+          text: 'Resumed answer.',
+          functionCalls: [],
+          usage: { promptTokens: 40, candidatesTokens: 10, totalTokens: 50 },
+        },
+      ]);
+      const tracker = new TokenTracker(1000);
+      tracker.record({
+        promptTokens: 120,
+        candidatesTokens: 30,
+        totalTokens: 150,
+      });
+
+      const loop = new AgentLoop({
+        llm,
+        registry: new ToolRegistry([]),
+        tracker,
+        workspaceRoot: 'C:\\workspace',
+        maxSteps: 5,
+        confirm: async () => true,
+      });
+
+      const nestedArgs = { path: 'src/a.ts', options: { lines: [1, 2] } };
+      const sourceHistory = [
+        { role: 'user' as const, parts: [{ type: 'text' as const, text: 'Inspect src/a.ts' }] },
+        {
+          role: 'model' as const,
+          parts: [
+            { type: 'text' as const, text: 'Reading now.' },
+            {
+              type: 'function_call' as const,
+              name: 'read_file',
+              args: nestedArgs,
+            },
+          ],
+        },
+        {
+          role: 'user' as const,
+          parts: [
+            {
+              type: 'function_response' as const,
+              name: 'read_file',
+              response: { ok: true, output: 'const x = 1;' },
+            },
+          ],
+        },
+        {
+          role: 'model' as const,
+          parts: [{ type: 'text' as const, text: 'Found const x = 1.' }],
+        },
+      ];
+
+      loop.restoreHistory(sourceHistory);
+
+      // Mutate original objects to confirm deep-clone isolation
+      nestedArgs.options.lines.push(999);
+      (sourceHistory[0]?.parts[0] as { text: string }).text = 'MUTATED';
+      sourceHistory.pop();
+
+      expect(loop.history).toHaveLength(4);
+      expect(loop.history[0]?.parts[0]).toEqual({
+        type: 'text',
+        text: 'Inspect src/a.ts',
+      });
+      expect(loop.history[1]?.parts[1]).toEqual({
+        type: 'function_call',
+        name: 'read_file',
+        args: { path: 'src/a.ts', options: { lines: [1, 2] } },
+      });
+
+      // TokenTracker budget, cumulative, and lastTurn must remain untouched
+      expect(tracker.budget).toBe(1000);
+      expect(tracker.cumulative).toEqual({
+        promptTokens: 120,
+        candidatesTokens: 30,
+        totalTokens: 150,
+      });
+      expect(tracker.lastTurn).toEqual({
+        promptTokens: 120,
+        candidatesTokens: 30,
+        totalTokens: 150,
+      });
+
+      // Follow-up turn continues cleanly on restored history
+      const result = await loop.runTurn('What next?');
+      expect(result.stopReason).toBe('completed');
+      expect(result.answer).toBe('Resumed answer.');
+      expect(calls[0]?.contents).toHaveLength(5);
+      expect(calls[0]?.contents.map((m) => m.role)).toEqual([
+        'user',
+        'model',
+        'user',
+        'model',
+        'user',
+      ]);
+    });
+
+    it('rejects invalid histories and preserves existing _history unchanged on error', async () => {
+      const { llm } = createQueuedLlm([
+        {
+          text: 'Original reply',
+          functionCalls: [],
+          usage: { promptTokens: 20, candidatesTokens: 10, totalTokens: 30 },
+        },
+      ]);
+      const tracker = new TokenTracker(500);
+      const loop = new AgentLoop({
+        llm,
+        registry: new ToolRegistry([]),
+        tracker,
+        workspaceRoot: 'C:\\workspace',
+        maxSteps: 5,
+        confirm: async () => true,
+      });
+
+      await loop.runTurn('Original prompt');
+      const snapshotBefore = structuredClone(loop.history);
+
+      const invalidCases: unknown[] = [
+        // Empty history
+        [],
+        // Starts with model
+        [{ role: 'model', parts: [{ type: 'text', text: 'hi' }] }],
+        // Ends with user
+        [{ role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
+        // Non-alternating roles
+        [
+          { role: 'user', parts: [{ type: 'text', text: 'a' }] },
+          { role: 'user', parts: [{ type: 'text', text: 'b' }] },
+        ],
+        // Invalid role
+        [
+          { role: 'system', parts: [{ type: 'text', text: 'a' }] },
+          { role: 'model', parts: [{ type: 'text', text: 'b' }] },
+        ],
+        // Empty parts
+        [
+          { role: 'user', parts: [] },
+          { role: 'model', parts: [{ type: 'text', text: 'b' }] },
+        ],
+        // Trailing model with function_call
+        [
+          { role: 'user', parts: [{ type: 'text', text: 'a' }] },
+          {
+            role: 'model',
+            parts: [{ type: 'function_call', name: 'read_file', args: {} }],
+          },
+        ],
+        // User containing function_call
+        [
+          {
+            role: 'user',
+            parts: [{ type: 'function_call', name: 'read_file', args: {} }],
+          },
+          { role: 'model', parts: [{ type: 'text', text: 'b' }] },
+        ],
+        // Model containing function_response
+        [
+          { role: 'user', parts: [{ type: 'text', text: 'a' }] },
+          {
+            role: 'model',
+            parts: [
+              { type: 'function_response', name: 'read_file', response: {} },
+            ],
+          },
+        ],
+        // User mixing text and function_response
+        [
+          { role: 'user', parts: [{ type: 'text', text: 'a' }] },
+          {
+            role: 'model',
+            parts: [{ type: 'function_call', name: 'read_file', args: {} }],
+          },
+          {
+            role: 'user',
+            parts: [
+              { type: 'text', text: 'mixed' },
+              { type: 'function_response', name: 'read_file', response: {} },
+            ],
+          },
+          { role: 'model', parts: [{ type: 'text', text: 'done' }] },
+        ],
+        // function_response without preceding function_call
+        [
+          { role: 'user', parts: [{ type: 'text', text: 'a' }] },
+          { role: 'model', parts: [{ type: 'text', text: 'no call' }] },
+          {
+            role: 'user',
+            parts: [
+              { type: 'function_response', name: 'read_file', response: {} },
+            ],
+          },
+          { role: 'model', parts: [{ type: 'text', text: 'done' }] },
+        ],
+        // function_call followed by text instead of function_response
+        [
+          { role: 'user', parts: [{ type: 'text', text: 'a' }] },
+          {
+            role: 'model',
+            parts: [{ type: 'function_call', name: 'read_file', args: {} }],
+          },
+          { role: 'user', parts: [{ type: 'text', text: 'oops' }] },
+          { role: 'model', parts: [{ type: 'text', text: 'done' }] },
+        ],
+        // Count mismatch
+        [
+          { role: 'user', parts: [{ type: 'text', text: 'a' }] },
+          {
+            role: 'model',
+            parts: [
+              { type: 'function_call', name: 'read_file', args: {} },
+              { type: 'function_call', name: 'list_files', args: {} },
+            ],
+          },
+          {
+            role: 'user',
+            parts: [
+              { type: 'function_response', name: 'read_file', response: {} },
+            ],
+          },
+          { role: 'model', parts: [{ type: 'text', text: 'done' }] },
+        ],
+        // Order / name mismatch
+        [
+          { role: 'user', parts: [{ type: 'text', text: 'a' }] },
+          {
+            role: 'model',
+            parts: [
+              { type: 'function_call', name: 'read_file', args: {} },
+              { type: 'function_call', name: 'list_files', args: {} },
+            ],
+          },
+          {
+            role: 'user',
+            parts: [
+              { type: 'function_response', name: 'list_files', response: {} },
+              { type: 'function_response', name: 'read_file', response: {} },
+            ],
+          },
+          { role: 'model', parts: [{ type: 'text', text: 'done' }] },
+        ],
+        // Prototype pollution key in args
+        [
+          { role: 'user', parts: [{ type: 'text', text: 'a' }] },
+          {
+            role: 'model',
+            parts: [
+              {
+                type: 'function_call',
+                name: 'read_file',
+                args: JSON.parse('{"__proto__":{"polluted":true}}'),
+              },
+            ],
+          },
+          {
+            role: 'user',
+            parts: [
+              { type: 'function_response', name: 'read_file', response: {} },
+            ],
+          },
+          { role: 'model', parts: [{ type: 'text', text: 'done' }] },
+        ],
+      ];
+
+      for (const invalid of invalidCases) {
+        expect(() =>
+          loop.restoreHistory(invalid as readonly never[]),
+        ).toThrow();
+        expect(loop.history).toEqual(snapshotBefore);
+      }
+
+      // Tracker remains unchanged
+      expect(tracker.cumulative).toEqual({
+        promptTokens: 20,
+        candidatesTokens: 10,
+        totalTokens: 30,
+      });
     });
   });
 });

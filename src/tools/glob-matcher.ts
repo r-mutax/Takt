@@ -179,7 +179,7 @@ function normalizeAndValidateExpandedPattern(
  * Two-pointer wildcard matcher within a single path segment (`*` and `?` never cross `/`).
  * Guaranteed polynomial O(|pattern| * |target|) with zero RegExp / backtracking explosion.
  */
-function matchSegment(pattern: string, target: string): boolean {
+export function matchSegment(pattern: string, target: string): boolean {
   let pi = 0;
   let ti = 0;
   let starIdx = -1;
@@ -213,7 +213,7 @@ function matchSegment(pattern: string, target: string): boolean {
 /**
  * Two-pointer segment matcher supporting standalone `**` for 0 or more path segments.
  */
-function matchSegments(
+export function matchSegments(
   patternSegs: readonly string[],
   targetSegs: readonly string[],
 ): boolean {

@@ -135,8 +135,15 @@ export function createWebFetchTool(
 
     async execute(
       args: Record<string, unknown>,
-      _ctx: ToolContext,
+      ctx: ToolContext,
     ): Promise<ToolResult> {
+      if (ctx.signal?.aborted) {
+        return {
+          ok: false,
+          output: 'Error: Web fetch aborted.',
+        };
+      }
+
       if (typeof args.url !== 'string') {
         return {
           ok: false,
@@ -182,6 +189,7 @@ export function createWebFetchTool(
           ...(options.maxRedirects !== undefined
             ? { maxRedirects: options.maxRedirects }
             : {}),
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
         });
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);

@@ -331,6 +331,9 @@ describe('globTool', () => {
         throw new Error(`Unexpected recursion into ${dirStr}`);
       }) as typeof fs.readdir);
 
+    const realTmp = await fs.realpath(tmpDir);
+    const originalRealpath = fs.realpath.bind(fs);
+
     vi.spyOn(fsSync, 'existsSync').mockReturnValue(true);
     vi.spyOn(fsSync, 'realpathSync').mockImplementation(((p: unknown) => {
       const target = String(p);
@@ -338,13 +341,33 @@ describe('globTool', () => {
         return path.join(outsideDir, 'secret.ts');
       }
       if (target.endsWith('env-link.ts')) {
-        return path.join(tmpDir, '.env');
+        return path.join(realTmp, '.env');
       }
       if (target.endsWith('good-link.ts')) {
-        return path.join(tmpDir, 'regular.ts');
+        return path.join(realTmp, 'regular.ts');
       }
       return target;
     }) as typeof fsSync.realpathSync);
+
+    vi.spyOn(fs, 'realpath').mockImplementation(async (p) => {
+      const target = String(p);
+      if (target.endsWith('dangling-link.ts')) {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      }
+      if (target.endsWith('escape-link.ts')) {
+        return path.join(outsideDir, 'secret.ts');
+      }
+      if (target.endsWith('env-link.ts')) {
+        return path.join(realTmp, '.env');
+      }
+      if (target.endsWith('good-link.ts')) {
+        return path.join(realTmp, 'regular.ts');
+      }
+      if (target.endsWith('junction-or-dir-link')) {
+        return subDir;
+      }
+      return originalRealpath(p);
+    });
 
     vi.spyOn(fs, 'stat').mockImplementation((async (target: unknown) => {
       const targetStr = String(target);
@@ -444,5 +467,97 @@ describe('globTool', () => {
     expect(res.output).toContain('a.ts');
     expect(res.output).not.toContain('b.ts');
     expect(res.output).toContain('max scan time (5000ms)');
+  });
+
+  it('applies .gitignore and .taktignore rules, allows !dist overrides, and never exposes ignore truncation metadata', async () => {
+    await fs.mkdir(path.join(tmpDir, 'dist'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, 'coverage'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, '.git'), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, 'dist', 'out.ts'), '', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'coverage', 'cov.ts'), '', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'ignored.log'), '', 'utf8');
+    await fs.writeFile(path.join(tmpDir, '.env'), 'SECRET=1', 'utf8');
+    await fs.writeFile(path.join(tmpDir, '.env.sample'), 'SAMPLE=1', 'utf8');
+    await fs.writeFile(path.join(tmpDir, '.git', 'hook.ts'), '', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'keep.ts'), '', 'utf8');
+
+    const extraRules = Array.from({ length: 505 }, (_, i) => `unused-${i}.tmp`).join('\n');
+    await fs.writeFile(
+      path.join(tmpDir, '.gitignore'),
+      `*.log\ncoverage/\nkeep.ts\n!.env\n!.git\n${extraRules}\n`,
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(tmpDir, '.taktignore'),
+      '!dist\n!keep.ts\n',
+      'utf8',
+    );
+
+    const res = await globTool.execute({ pattern: '**' }, ctx);
+    expect(res.ok).toBe(true);
+    expect(res.truncated).toBeUndefined();
+    expect(res.output).toBe(
+      ['.env.sample', '.gitignore', '.taktignore', 'dist/out.ts', 'keep.ts'].join('\n'),
+    );
+  });
+
+  it('allows explicit path: dist while blocking explicit .git, git-link -> .git, and secret.txt -> .env/creds.txt', async () => {
+    await fs.mkdir(path.join(tmpDir, 'dist', 'sub'), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, 'dist', 'out.js'), '', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'dist', 'sub', 'helper.js'), '', 'utf8');
+    await fs.mkdir(path.join(tmpDir, '.git'), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, '.git', 'HEAD'), '', 'utf8');
+    await fs.mkdir(path.join(tmpDir, '.env'), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, '.env', 'creds.txt'), '', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'keep.txt'), '', 'utf8');
+
+    const distRes = await globTool.execute({ pattern: '**/*.js', path: 'dist' }, ctx);
+    expect(distRes.ok).toBe(true);
+    expect(distRes.output).toBe(['dist/out.js', 'dist/sub/helper.js'].join('\n'));
+
+    expect((await globTool.execute({ pattern: '**', path: '.git' }, ctx)).ok).toBe(false);
+    expect((await globTool.execute({ pattern: '**', path: '.env' }, ctx)).ok).toBe(false);
+
+    const realTmp = await fs.realpath(tmpDir);
+    const originalRealpath = fs.realpath.bind(fs);
+    const originalRealpathSync = fsSync.realpathSync;
+
+    vi.spyOn(fsSync, 'existsSync').mockReturnValue(true);
+    vi.spyOn(fsSync, 'realpathSync').mockImplementation(((p: unknown) => {
+      const target = String(p);
+      if (target.endsWith('git-link')) {
+        return path.join(realTmp, '.git');
+      }
+      if (target.endsWith('secret.txt')) {
+        return path.join(realTmp, '.env', 'creds.txt');
+      }
+      return originalRealpathSync(target);
+    }) as typeof fsSync.realpathSync);
+
+    vi.spyOn(fs, 'realpath').mockImplementation(async (p) => {
+      const target = String(p);
+      if (target.endsWith('git-link')) {
+        return path.join(realTmp, '.git');
+      }
+      if (target.endsWith('secret.txt')) {
+        return path.join(realTmp, '.env', 'creds.txt');
+      }
+      return originalRealpath(p);
+    });
+
+    expect((await globTool.execute({ pattern: '**', path: 'git-link' }, ctx)).ok).toBe(false);
+    expect((await globTool.execute({ pattern: '**', path: 'secret.txt' }, ctx)).ok).toBe(false);
+
+    // Traversal safely skips git-link -> .git, secret.txt -> .env/creds.txt, and broken-link -> ENOENT
+    vi.spyOn(fs, 'readdir').mockResolvedValue([
+      makeDirent('broken-link.txt', { symlink: true }),
+      makeDirent('git-link', { symlink: true }),
+      makeDirent('keep.txt', { file: true }),
+      makeDirent('secret.txt', { symlink: true }),
+    ]);
+
+    const traversalRes = await globTool.execute({ pattern: '**' }, ctx);
+    expect(traversalRes.ok).toBe(true);
+    expect(traversalRes.output).toBe('keep.txt');
   });
 });

@@ -42,6 +42,11 @@ export interface SanitizeTerminalTextOptions {
   preserveNewlines?: boolean;
 }
 
+export interface StreamSanitizer {
+  push(chunk: string): string;
+  flush(): string;
+}
+
 export const UNICODE_SYMBOLS: TerminalSymbols = {
   bar: '┃',
   rule: '─',
@@ -217,4 +222,204 @@ export function sanitizeTerminalText(
     .replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+const MAX_STREAM_ESCAPE_BUFFER_CHARS = 64;
+
+type StreamSanitizerMode =
+  | 'normal'
+  | 'esc'
+  | 'esc_intermediate'
+  | 'csi'
+  | 'osc'
+  | 'osc_esc'
+  | 'string_seq'
+  | 'string_seq_esc';
+
+function isC1StringIntroducer(code: number): boolean {
+  return code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f;
+}
+
+/**
+ * Creates a stateful TTY stream sanitizer that strips 7-bit ESC and 8-bit C1
+ * CSI/OSC/DCS/SOS/PM/APC sequences across chunk boundaries, caps incomplete
+ * escape buffering at 64 chars, drops dangerous C0/C1 control characters, and
+ * normalizes cross-chunk `\r\n?` into `\n`.
+ */
+export function createStreamSanitizer(): StreamSanitizer {
+  let mode: StreamSanitizerMode = 'normal';
+  let escBufLen = 0;
+  let pendingCr = false;
+
+  const resetEsc = (): void => {
+    mode = 'normal';
+    escBufLen = 0;
+  };
+
+  const appendEsc = (): void => {
+    escBufLen++;
+    if (escBufLen >= MAX_STREAM_ESCAPE_BUFFER_CHARS) {
+      resetEsc();
+    }
+  };
+
+  return {
+    push(chunk: string): string {
+      if (chunk.length === 0) {
+        return '';
+      }
+
+      let out = '';
+
+      for (let i = 0; i < chunk.length; i++) {
+        const ch = chunk.charAt(i);
+        const code = ch.charCodeAt(0);
+        let reprocess = true;
+
+        while (reprocess) {
+          reprocess = false;
+
+          switch (mode) {
+            case 'normal': {
+              if (code === 0x1b) {
+                mode = 'esc';
+                escBufLen = 1;
+              } else if (code === 0x9b) {
+                mode = 'csi';
+                escBufLen = 1;
+              } else if (code === 0x9d) {
+                mode = 'osc';
+                escBufLen = 1;
+              } else if (isC1StringIntroducer(code)) {
+                mode = 'string_seq';
+                escBufLen = 1;
+              } else if (code === 0x0d) {
+                if (pendingCr) {
+                  out += '\n';
+                }
+                pendingCr = true;
+              } else if (code === 0x0a) {
+                pendingCr = false;
+                out += '\n';
+              } else if (
+                code === 0x09 ||
+                (code >= 0x20 && code <= 0x7e) ||
+                code >= 0xa0
+              ) {
+                if (pendingCr) {
+                  out += '\n';
+                  pendingCr = false;
+                }
+                out += ch;
+              }
+              break;
+            }
+
+            case 'esc': {
+              if (ch === '[') {
+                mode = 'csi';
+                escBufLen = 2;
+              } else if (ch === ']') {
+                mode = 'osc';
+                escBufLen = 2;
+              } else if (ch === 'P' || ch === 'X' || ch === '^' || ch === '_') {
+                mode = 'string_seq';
+                escBufLen = 2;
+              } else if (code >= 0x20 && code <= 0x2f) {
+                mode = 'esc_intermediate';
+                escBufLen = 2;
+              } else if (code >= 0x30 && code <= 0x7e) {
+                resetEsc();
+              } else {
+                resetEsc();
+                reprocess = true;
+              }
+              break;
+            }
+
+            case 'esc_intermediate': {
+              if (code >= 0x20 && code <= 0x2f) {
+                appendEsc();
+              } else if (code >= 0x30 && code <= 0x7e) {
+                resetEsc();
+              } else {
+                resetEsc();
+                reprocess = true;
+              }
+              break;
+            }
+
+            case 'csi': {
+              if (code >= 0x20 && code <= 0x3f) {
+                appendEsc();
+              } else if (code >= 0x40 && code <= 0x7e) {
+                resetEsc();
+              } else {
+                resetEsc();
+                reprocess = true;
+              }
+              break;
+            }
+
+            case 'osc': {
+              if (code === 0x07 || code === 0x9c) {
+                resetEsc();
+              } else if (code === 0x1b) {
+                escBufLen++;
+                mode = 'osc_esc';
+              } else {
+                appendEsc();
+              }
+              break;
+            }
+
+            case 'osc_esc': {
+              if (ch === '\\') {
+                resetEsc();
+              } else {
+                mode = 'esc';
+                escBufLen = 1;
+                reprocess = true;
+              }
+              break;
+            }
+
+            case 'string_seq': {
+              if (code === 0x9c) {
+                resetEsc();
+              } else if (code === 0x1b) {
+                escBufLen++;
+                mode = 'string_seq_esc';
+              } else {
+                appendEsc();
+              }
+              break;
+            }
+
+            case 'string_seq_esc': {
+              if (ch === '\\') {
+                resetEsc();
+              } else {
+                mode = 'esc';
+                escBufLen = 1;
+                reprocess = true;
+              }
+              break;
+            }
+          }
+        }
+      }
+
+      return out;
+    },
+
+    flush(): string {
+      resetEsc();
+      if (pendingCr) {
+        pendingCr = false;
+        return '\n';
+      }
+      return '';
+    },
+  };
 }

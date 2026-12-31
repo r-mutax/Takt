@@ -1,9 +1,12 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
 import { PassThrough, Readable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  askReadlineQuestion,
   buildStdinPrompt,
   DEFAULT_MAX_STDIN_CHARS,
   formatHelpText,
@@ -13,6 +16,7 @@ import {
   runCli,
   SLASH_COMMANDS,
   slashCompleter,
+  type QuestionReadlineInterface,
 } from '../src/cli.js';
 import { getPackageVersion } from '../src/config.js';
 import { AgentLoop } from '../src/core/agent-loop.js';
@@ -103,7 +107,7 @@ describe('slashCompleter', () => {
     expect(slashCompleter('/m')).toEqual([['/mode'], '/m']);
     expect(slashCompleter('/mo')).toEqual([['/mode'], '/mo']);
     expect(slashCompleter('/mode ')).toEqual([[], '/mode ']);
-    expect(slashCompleter('/s')).toEqual([['/skills'], '/s']);
+    expect(slashCompleter('/s')).toEqual([['/skills', '/save'], '/s']);
     expect(slashCompleter('/c')).toEqual([['/clear', '/compact'], '/c']);
     expect(slashCompleter('/co')).toEqual([['/compact'], '/co']);
     expect(slashCompleter('/u')).toEqual([['/usage'], '/u']);
@@ -2219,5 +2223,613 @@ describe('runCli --web-fetch wiring', () => {
     expect(stdout).toContain('Cannot fetch without confirmation in non-TTY mode.');
     expect(stderr).toContain('Tool "web_fetch" requires confirmation');
     expect(stderr).toContain('-y/--yes');
+  });
+});
+
+describe('askReadlineQuestion', () => {
+  it('returns null immediately on a pre-aborted signal without calling iface.question or attaching listeners', async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    let questionCalls = 0;
+    let onceCalls = 0;
+    let offCalls = 0;
+    const mockIface: QuestionReadlineInterface = {
+      question() {
+        questionCalls++;
+      },
+      once() {
+        onceCalls++;
+      },
+      off() {
+        offCalls++;
+      },
+    };
+
+    let abortListenerAdded = false;
+    const origAdd = controller.signal.addEventListener.bind(controller.signal);
+    controller.signal.addEventListener = (...args: Parameters<AbortSignal['addEventListener']>) => {
+      abortListenerAdded = true;
+      return origAdd(...args);
+    };
+
+    const answer = await askReadlineQuestion(mockIface, 'takt> ', controller.signal);
+
+    expect(answer).toBeNull();
+    expect(questionCalls).toBe(0);
+    expect(onceCalls).toBe(0);
+    expect(offCalls).toBe(0);
+    expect(abortListenerAdded).toBe(false);
+  });
+
+  it('passes { signal } to iface.question and removes close and abort listeners after answering', async () => {
+    const controller = new AbortController();
+    const emitter = new EventEmitter();
+    let capturedOptions: { signal?: AbortSignal } | undefined;
+    let abortAdds = 0;
+    let abortRemoves = 0;
+
+    const origAdd = controller.signal.addEventListener.bind(controller.signal);
+    const origRemove = controller.signal.removeEventListener.bind(controller.signal);
+    controller.signal.addEventListener = (...args: Parameters<AbortSignal['addEventListener']>) => {
+      abortAdds++;
+      return origAdd(...args);
+    };
+    controller.signal.removeEventListener = (
+      ...args: Parameters<AbortSignal['removeEventListener']>
+    ) => {
+      abortRemoves++;
+      return origRemove(...args);
+    };
+
+    const mockIface: QuestionReadlineInterface = {
+      question(_query, options, cb) {
+        capturedOptions = options;
+        queueMicrotask(() => cb('yes'));
+      },
+      once(event, listener) {
+        emitter.once(event, listener);
+      },
+      off(event, listener) {
+        emitter.off(event, listener);
+      },
+    };
+
+    const answer = await askReadlineQuestion(mockIface, 'Approve? ', controller.signal);
+
+    expect(answer).toBe('yes');
+    expect(capturedOptions).toEqual({ signal: controller.signal });
+    expect(emitter.listenerCount('close')).toBe(0);
+    expect(abortAdds).toBe(1);
+    expect(abortRemoves).toBe(1);
+  });
+
+  it('cancels real readline.Interface.question via { signal } cleanly with no callback collision on next question', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const rl = readline.createInterface({ input, output });
+
+    try {
+      const baselineCloseListeners = rl.listenerCount('close');
+      const controller = new AbortController();
+      const firstPromise = askReadlineQuestion(rl, 'Confirm? ', controller.signal);
+      controller.abort();
+      const firstAnswer = await firstPromise;
+      expect(firstAnswer).toBeNull();
+      expect(rl.listenerCount('close')).toBe(baselineCloseListeners);
+
+      const secondPromise = askReadlineQuestion(rl, 'takt> ');
+      input.write('next command\n');
+      const secondAnswer = await secondPromise;
+      expect(secondAnswer).toBe('next command');
+      expect(rl.listenerCount('close')).toBe(baselineCloseListeners);
+    } finally {
+      rl.close();
+      input.end();
+      output.end();
+    }
+  });
+
+  it('cleans up abort listener when readline interface closes mid-question', async () => {
+    const controller = new AbortController();
+    const emitter = new EventEmitter();
+    let abortRemoves = 0;
+    const origRemove = controller.signal.removeEventListener.bind(controller.signal);
+    controller.signal.removeEventListener = (
+      ...args: Parameters<AbortSignal['removeEventListener']>
+    ) => {
+      abortRemoves++;
+      return origRemove(...args);
+    };
+
+    const mockIface: QuestionReadlineInterface = {
+      question() {
+        queueMicrotask(() => emitter.emit('close'));
+      },
+      once(event, listener) {
+        emitter.once(event, listener);
+      },
+      off(event, listener) {
+        emitter.off(event, listener);
+      },
+    };
+
+    const answer = await askReadlineQuestion(mockIface, 'takt> ', controller.signal);
+
+    expect(answer).toBeNull();
+    expect(emitter.listenerCount('close')).toBe(0);
+    expect(abortRemoves).toBe(1);
+  });
+});
+
+describe('runCli streaming, sanitizer, spinner coordination, and SIGINT', () => {
+  it('sanitizes split escapes and CRLF on TTY stream, stops spinner on first delta, and suppresses duplicate final answer', async () => {
+    const cwd = createTempDir();
+    const events: string[] = [];
+
+    const streamingClient: LlmClient = {
+      async generate(params: LlmGenerateParams): Promise<LlmResponse> {
+        params.onTextDelta?.('Hel\x1b');
+        params.onTextDelta?.('[31mlo\r');
+        params.onTextDelta?.('\n\x9b2Jworld\r');
+        return {
+          text: 'Hel\x1b[31mlo\r\n\x9b2Jworld\r',
+          functionCalls: [],
+          usage: { promptTokens: 50, candidatesTokens: 20, totalTokens: 70 },
+        };
+      },
+    };
+
+    let stdout = '';
+    let stderr = '';
+    const code = await runCli(['-p', 'hi'], {
+      env: { GEMINI_API_KEY: 'test-key' },
+      cwd,
+      isTTY: true,
+      stderrIsTTY: true,
+      stdout: (s) => {
+        events.push(`out:${JSON.stringify(s)}`);
+        stdout += s;
+      },
+      stderr: (s) => {
+        events.push(`err:${JSON.stringify(s)}`);
+        stderr += s;
+      },
+      createLlmClient: () => streamingClient,
+    });
+
+    expect(code).toBe(0);
+    // Spinner rendered on stderr before first delta, then cleared immediately before streamed text
+    const firstSpinnerIdx = events.findIndex((e) => e.includes('Thinking...'));
+    const clearLineIdx = events.findIndex((e) => e === 'err:"\\r\\u001b[2K"');
+    const firstTextIdx = events.findIndex((e) => e === 'out:"Hel"');
+    expect(firstSpinnerIdx).toBeGreaterThanOrEqual(0);
+    expect(clearLineIdx).toBeGreaterThan(firstSpinnerIdx);
+    expect(firstTextIdx).toBeGreaterThan(clearLineIdx);
+    expect(stderr.endsWith('\r\x1b[2K')).toBe(true);
+
+    // Streamed content is sanitized, flushed trailing \r -> \n without duplicating answer
+    expect(stdout).toContain('Hello\nworld\n');
+    expect(stdout.match(/Hello/g)?.length).toBe(1);
+    expect(stdout).not.toContain('\x1b[31m');
+    expect(stdout).not.toContain('\x9b2J');
+    expect(stdout).not.toContain('\r');
+    // Footer starts cleanly on the line after world\n (no extra blank line)
+    expect(stdout).not.toContain('world\n\n');
+  });
+
+  it('passes streamed text through cleanly in non-TTY piped (-p) mode without duplicating result.answer', async () => {
+    const cwd = createTempDir();
+    const streamingClient: LlmClient = {
+      async generate(params: LlmGenerateParams): Promise<LlmResponse> {
+        params.onTextDelta?.('chunk1 ');
+        params.onTextDelta?.('\x1b[32mgreen\x1b[0m');
+        return {
+          text: 'chunk1 \x1b[32mgreen\x1b[0m',
+          functionCalls: [],
+          usage: { promptTokens: 30, candidatesTokens: 10, totalTokens: 40 },
+        };
+      },
+    };
+
+    let stdout = '';
+    const code = await runCli(['-p', 'hi'], {
+      env: { GEMINI_API_KEY: 'test-key' },
+      cwd,
+      isTTY: false,
+      stderrIsTTY: false,
+      stdout: (s) => {
+        stdout += s;
+      },
+      stderr: () => {},
+      createLlmClient: () => streamingClient,
+    });
+
+    expect(code).toBe(0);
+    // Piped non-TTY mode preserves streamed text verbatim, adds single trailing \n before footer, and suppresses duplicate answer
+    expect(stdout).toBe(
+      'chunk1 \x1b[32mgreen\x1b[0m\n[tokens: in=30, out=10, session=40 / 50000 (0%) | steps: 1/10]\n',
+    );
+  });
+
+  it('emits a single newline before tool calls only when streamed text lacks trailing newline and resets stepStreamedText per step', async () => {
+    const cwd = createTempDir();
+    fs.writeFileSync(path.join(cwd, 'a.txt'), 'alpha', 'utf8');
+
+    let step = 0;
+    const client: LlmClient = {
+      async generate(params: LlmGenerateParams): Promise<LlmResponse> {
+        step++;
+        if (step === 1) {
+          // Streams text WITHOUT trailing \n before a tool call
+          params.onTextDelta?.('Let me read a.txt');
+          return {
+            text: 'Let me read a.txt',
+            functionCalls: [
+              {
+                type: 'function_call',
+                name: 'read_file',
+                args: { path: 'a.txt' },
+              },
+            ],
+            usage: { promptTokens: 30, candidatesTokens: 10, totalTokens: 40 },
+          };
+        }
+        if (step === 2) {
+          // Streams text WITH trailing \n before a second tool call
+          params.onTextDelta?.('Reading again\n');
+          return {
+            text: 'Reading again\n',
+            functionCalls: [
+              {
+                type: 'function_call',
+                name: 'read_file',
+                args: { path: 'a.txt' },
+              },
+            ],
+            usage: { promptTokens: 40, candidatesTokens: 10, totalTokens: 50 },
+          };
+        }
+        // Step 3 does NOT stream via onTextDelta -> result.answer must NOT be suppressed
+        return {
+          text: 'Final non-streamed answer.',
+          functionCalls: [],
+          usage: { promptTokens: 50, candidatesTokens: 10, totalTokens: 60 },
+        };
+      },
+    };
+
+    let stdout = '';
+    const code = await runCli(['-p', 'read a.txt'], {
+      env: { GEMINI_API_KEY: 'test-key' },
+      cwd,
+      isTTY: false,
+      stdout: (s) => {
+        stdout += s;
+      },
+      stderr: () => {},
+      createLlmClient: () => client,
+    });
+
+    expect(code).toBe(0);
+    // Single \n injected after step 1 text before [tool]
+    expect(stdout).toContain('Let me read a.txt\n[tool] read_file(');
+    // No extra blank line after step 2 text that already ended in \n
+    expect(stdout).toContain('Reading again\n[tool] read_file(');
+    expect(stdout).not.toContain('Reading again\n\n[tool]');
+    // Step 3 answer printed because stepStreamedText reset on step 3 onLlmStart
+    expect(stdout).toContain('Final non-streamed answer.\n');
+  });
+
+  it('returns exit code 130 when -p one-shot mode is aborted by SIGINT and flushes partial stream', async () => {
+    const cwd = createTempDir();
+    const sigint = new EventEmitter();
+
+    const abortableClient: LlmClient = {
+      async generate(params: LlmGenerateParams): Promise<LlmResponse> {
+        params.onTextDelta?.('Partial output');
+        return new Promise<LlmResponse>((_resolve, reject) => {
+          const onAbort = () => {
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          };
+          if (params.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          params.signal?.addEventListener('abort', onAbort, { once: true });
+          queueMicrotask(() => {
+            sigint.emit('SIGINT');
+          });
+        });
+      },
+    };
+
+    let stdout = '';
+    const code = await runCli(['-p', 'long task'], {
+      env: { GEMINI_API_KEY: 'test-key' },
+      cwd,
+      isTTY: false,
+      sigint,
+      stdout: (s) => {
+        stdout += s;
+      },
+      stderr: () => {},
+      createLlmClient: () => abortableClient,
+    });
+
+    expect(code).toBe(130);
+    expect(sigint.listenerCount('SIGINT')).toBe(0);
+    // Single \n emitted after partial stream before unsuppressed "Turn cancelled."
+    expect(stdout).toContain('Partial output\nTurn cancelled.\n');
+    expect(stdout).toContain('| cancelled]');
+  });
+
+  it('aborts an active REPL turn on SIGINT without exiting REPL, then exits 0 on idle SIGINT', async () => {
+    const cwd = createTempDir();
+    const sigint = new EventEmitter();
+    let callCount = 0;
+
+    const client: LlmClient = {
+      async generate(params: LlmGenerateParams): Promise<LlmResponse> {
+        callCount++;
+        if (callCount === 1) {
+          params.onTextDelta?.('Working...');
+          return new Promise<LlmResponse>((_resolve, reject) => {
+            params.signal?.addEventListener(
+              'abort',
+              () => {
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                reject(err);
+              },
+              { once: true },
+            );
+            queueMicrotask(() => {
+              sigint.emit('SIGINT');
+            });
+          });
+        }
+        return {
+          text: 'Recovered reply.',
+          functionCalls: [],
+          usage: { promptTokens: 20, candidatesTokens: 10, totalTokens: 30 },
+        };
+      },
+    };
+
+    let promptIndex = 0;
+    let stdout = '';
+    const code = await runCli([], {
+      env: { GEMINI_API_KEY: 'test-key' },
+      cwd,
+      isTTY: false,
+      sigint,
+      stdout: (s) => {
+        stdout += s;
+      },
+      stderr: () => {},
+      createLlmClient: () => client,
+      promptLine: (_prompt, signal) => {
+        promptIndex++;
+        if (promptIndex === 1) {
+          return Promise.resolve('first task');
+        }
+        if (promptIndex === 2) {
+          return Promise.resolve('second task');
+        }
+        // Prompt #3: idle at REPL prompt -> emit SIGINT to exit cleanly with code 0
+        return new Promise<string | null>((resolve) => {
+          signal?.addEventListener('abort', () => resolve(null), { once: true });
+          queueMicrotask(() => {
+            sigint.emit('SIGINT');
+          });
+        });
+      },
+    });
+
+    expect(code).toBe(0);
+    expect(callCount).toBe(2);
+    expect(promptIndex).toBe(3);
+    expect(sigint.listenerCount('SIGINT')).toBe(0);
+    expect(stdout).toContain('Working...\nTurn cancelled.\n');
+    expect(stdout).toContain('Recovered reply.\n');
+  });
+
+  it('aborts a pending confirmation prompt on SIGINT in REPL without executing the tool or printing User denied', async () => {
+    const cwd = createTempDir();
+    const sigint = new EventEmitter();
+    let callCount = 0;
+
+    const client: LlmClient = {
+      async generate(): Promise<LlmResponse> {
+        callCount++;
+        if (callCount === 1) {
+          return {
+            text: '',
+            functionCalls: [
+              {
+                type: 'function_call',
+                name: 'write_file',
+                args: { path: 'should-not-exist.txt', content: 'nope' },
+              },
+            ],
+            usage: { promptTokens: 40, candidatesTokens: 10, totalTokens: 50 },
+          };
+        }
+        return {
+          text: 'Still in REPL.',
+          functionCalls: [],
+          usage: { promptTokens: 20, candidatesTokens: 5, totalTokens: 25 },
+        };
+      },
+    };
+
+    const promptsSeen: string[] = [];
+    let stdout = '';
+    const code = await runCli([], {
+      env: { GEMINI_API_KEY: 'test-key' },
+      cwd,
+      isTTY: false,
+      sigint,
+      stdout: (s) => {
+        stdout += s;
+      },
+      stderr: () => {},
+      createLlmClient: () => client,
+      promptLine: (prompt, signal) => {
+        promptsSeen.push(prompt);
+        if (prompt.includes('Approve write_file')) {
+          return new Promise<string | null>((resolve) => {
+            signal?.addEventListener('abort', () => resolve(null), {
+              once: true,
+            });
+            queueMicrotask(() => {
+              sigint.emit('SIGINT');
+            });
+          });
+        }
+        if (promptsSeen.length === 1) {
+          return Promise.resolve('write file please');
+        }
+        if (promptsSeen.length === 3) {
+          return Promise.resolve('next question');
+        }
+        return Promise.resolve('/exit');
+      },
+    });
+
+    expect(code).toBe(0);
+    expect(sigint.listenerCount('SIGINT')).toBe(0);
+    expect(fs.existsSync(path.join(cwd, 'should-not-exist.txt'))).toBe(false);
+    expect(stdout).not.toContain('User denied');
+    expect(stdout).toContain('Turn cancelled.\n');
+    expect(stdout).toContain('Still in REPL.\n');
+  });
+
+  it('aborts /compact on SIGINT in REPL, preserves history, and stays in REPL', async () => {
+    const cwd = createTempDir();
+    const sigint = new EventEmitter();
+    let callCount = 0;
+
+    const client: LlmClient = {
+      async generate(params: LlmGenerateParams): Promise<LlmResponse> {
+        callCount++;
+        if (callCount === 1) {
+          return {
+            text: 'First reply stored in history.',
+            functionCalls: [],
+            usage: { promptTokens: 30, candidatesTokens: 10, totalTokens: 40 },
+          };
+        }
+        if (callCount === 2) {
+          // Compaction LLM call aborted by SIGINT
+          return new Promise<LlmResponse>((_resolve, reject) => {
+            params.signal?.addEventListener(
+              'abort',
+              () => {
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                reject(err);
+              },
+              { once: true },
+            );
+            queueMicrotask(() => {
+              sigint.emit('SIGINT');
+            });
+          });
+        }
+        // Subsequent turn should still see original history (not compacted/wiped)
+        expect(params.contents.length).toBe(3);
+        return {
+          text: 'History intact.',
+          functionCalls: [],
+          usage: { promptTokens: 40, candidatesTokens: 10, totalTokens: 50 },
+        };
+      },
+    };
+
+    const inputs = ['hello', '/compact', 'follow up', '/exit'];
+    let idx = 0;
+    let stdout = '';
+    const code = await runCli([], {
+      env: { GEMINI_API_KEY: 'test-key' },
+      cwd,
+      isTTY: false,
+      sigint,
+      stdout: (s) => {
+        stdout += s;
+      },
+      stderr: () => {},
+      createLlmClient: () => client,
+      promptLine: async () => inputs[idx++] ?? null,
+    });
+
+    expect(code).toBe(0);
+    expect(callCount).toBe(3);
+    expect(sigint.listenerCount('SIGINT')).toBe(0);
+    expect(stdout).toContain('Compaction cancelled.\n');
+    expect(stdout).toContain('History intact.\n');
+  });
+
+  it('handles case aborted directly in handleSlashCommand(/compact) with AbortSignal', async () => {
+    const cwd = createTempDir();
+    const { client } = createMockLlm([
+      {
+        text: 'initial',
+        functionCalls: [],
+        usage: { promptTokens: 20, candidatesTokens: 5, totalTokens: 25 },
+      },
+    ]);
+    const registry = new ToolRegistry(createDefaultTools());
+    const tracker = new TokenTracker(1000);
+    const loop = new AgentLoop({
+      llm: client,
+      registry,
+      tracker,
+      workspaceRoot: cwd,
+      maxSteps: 5,
+      confirm: async () => true,
+    });
+    await loop.runTurn('hi');
+
+    const controller = new AbortController();
+    controller.abort();
+    const output: string[] = [];
+
+    const outcome = await handleSlashCommand('/compact', {
+      loop,
+      tracker,
+      write: (s) => output.push(s),
+      signal: controller.signal,
+    });
+
+    expect(outcome).toBe('handled');
+    expect(output.join('')).toBe('Compaction cancelled.\n');
+    expect(loop.history).toHaveLength(2);
+  });
+
+  it('registers and always removes the default process SIGINT listener in finally', async () => {
+    const cwd = createTempDir();
+    const baseline = process.listenerCount('SIGINT');
+    let duringRun = -1;
+
+    const code = await runCli(['-p', 'hello'], {
+      env: { GEMINI_API_KEY: 'test-key' },
+      cwd,
+      stdout: () => {},
+      stderr: () => {},
+      createLlmClient: () => ({
+        async generate(): Promise<LlmResponse> {
+          duringRun = process.listenerCount('SIGINT');
+          throw new Error('boom');
+        },
+      }),
+    });
+
+    expect(code).toBe(1);
+    expect(duringRun).toBe(baseline + 1);
+    expect(process.listenerCount('SIGINT')).toBe(baseline);
   });
 });

@@ -52,8 +52,12 @@ function resolveRealCandidate(targetPath: string): string {
   }
 }
 
-function isProtectedEnvBasename(filePath: string): boolean {
-  const base = path.basename(filePath).toLowerCase();
+/**
+ * Returns true if the given basename or file path refers to a protected `.env`
+ * entry (excluding `.env.example` and `.env.sample`).
+ */
+export function isProtectedEnvBasename(basename: string): boolean {
+  const base = path.basename(basename).toLowerCase();
   if (base === '.env') {
     return true;
   }

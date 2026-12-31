@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Tool, ToolContext, ToolResult } from '../types.js';
-import { isProtectedEnvFile, resolveWorkspacePath } from './workspace-path.js';
+import { inspectWorkspaceTarget, loadWorkspaceIgnore } from './workspace-ignore.js';
 
 const DEFAULT_MAX_MATCHES = 50;
 const MAX_MATCHES_LIMIT = 100;
@@ -12,7 +12,6 @@ const MAX_SNIPPET_CHARS = 200;
 const MAX_REGEX_LENGTH = 256;
 const MAX_FILES_SCANNED = 2000;
 const MAX_SCAN_MS = 5000;
-const IGNORED_NAMES = new Set(['.git', 'node_modules', 'dist']);
 
 type StopReason = 'maxMatches' | 'maxFiles' | 'maxTime';
 
@@ -183,20 +182,28 @@ export function createGrepTool(options: CreateGrepToolOptions = {}): Tool {
       const { matchesLine } = matcherResult;
 
       const resolvedRoot = path.resolve(ctx.workspaceRoot);
-      let resolvedTarget: string;
+      let realRoot: string | undefined;
       try {
-        resolvedTarget = resolveWorkspacePath(resolvedRoot, targetPath);
-      } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : String(error);
-        return { ok: false, output: `Error: ${message}` };
+        realRoot = await fs.realpath(resolvedRoot);
+      } catch {
+        realRoot = undefined;
       }
 
-      if (isProtectedEnvFile(resolvedTarget)) {
+      const targetInspection = await inspectWorkspaceTarget(
+        resolvedRoot,
+        targetPath,
+        realRoot,
+      );
+      if (targetInspection.status === 'blocked') {
+        return { ok: false, output: `Error: ${targetInspection.error}` };
+      }
+      if (targetInspection.status === 'missing') {
         return {
           ok: false,
-          output: 'Error: Searching .env files is blocked for security reasons.',
+          output: `Error: Path "${targetPath}" does not exist.`,
         };
       }
+      const resolvedTarget = targetInspection.resolvedPath;
 
       let targetStats;
       try {
@@ -205,6 +212,8 @@ export function createGrepTool(options: CreateGrepToolOptions = {}): Tool {
         const message = error instanceof Error ? error.message : String(error);
         return { ok: false, output: `Error: ${message}` };
       }
+
+      const ignoreMatcher = await loadWorkspaceIgnore(resolvedRoot);
 
       const startTime = now();
       const matches: string[] = [];
@@ -270,6 +279,33 @@ export function createGrepTool(options: CreateGrepToolOptions = {}): Tool {
 
         scanContent(toPosixRelative(resolvedRoot, resolvedTarget), buf.toString('utf8'));
       } else {
+        const tryScanFile = async (
+          filePath: string,
+          relPosix: string,
+        ): Promise<void> => {
+          let buf: Buffer;
+          try {
+            const stats = await fs.stat(filePath);
+            if (!stats.isFile() || stats.size > MAX_FILE_BYTES) {
+              return;
+            }
+            if (filesScanned >= MAX_FILES_SCANNED) {
+              stopReason = 'maxFiles';
+              return;
+            }
+            filesScanned += 1;
+            buf = await fs.readFile(filePath);
+          } catch {
+            return;
+          }
+
+          if (buf.length > MAX_FILE_BYTES || isBinaryBuffer(buf)) {
+            return;
+          }
+
+          scanContent(relPosix, buf.toString('utf8'));
+        };
+
         const traverseDir = async (currentDir: string): Promise<void> => {
           if (stopReason !== null) {
             return;
@@ -298,43 +334,42 @@ export function createGrepTool(options: CreateGrepToolOptions = {}): Tool {
               stopReason = 'maxTime';
               return;
             }
-            if (IGNORED_NAMES.has(entry.name)) {
+
+            const fullPath = path.join(currentDir, entry.name);
+            const relPosix = toPosixRelative(resolvedRoot, fullPath);
+
+            // Check symlink before directory so symlinked dirs and Windows junctions never recurse.
+            if (entry.isSymbolicLink()) {
+              if (ignoreMatcher.isEntryIgnored(relPosix, false)) {
+                continue;
+              }
+              const entryInspection = await inspectWorkspaceTarget(
+                resolvedRoot,
+                fullPath,
+                realRoot,
+              );
+              if (entryInspection.status !== 'ok') {
+                continue;
+              }
+              await tryScanFile(
+                entryInspection.resolvedPath,
+                toPosixRelative(resolvedRoot, entryInspection.resolvedPath),
+              );
               continue;
             }
 
-            const fullPath = path.join(currentDir, entry.name);
-
             if (entry.isDirectory()) {
+              if (ignoreMatcher.isEntryIgnored(relPosix, true)) {
+                continue;
+              }
               await traverseDir(fullPath);
               continue;
             }
 
-            let safePath: string;
-            let buf: Buffer;
-            try {
-              safePath = resolveWorkspacePath(resolvedRoot, fullPath);
-              if (isProtectedEnvFile(safePath)) {
-                continue;
-              }
-              const stats = await fs.stat(safePath);
-              if (!stats.isFile() || stats.size > MAX_FILE_BYTES) {
-                continue;
-              }
-              if (filesScanned >= MAX_FILES_SCANNED) {
-                stopReason = 'maxFiles';
-                return;
-              }
-              filesScanned += 1;
-              buf = await fs.readFile(safePath);
-            } catch {
+            if (ignoreMatcher.isEntryIgnored(relPosix, false)) {
               continue;
             }
-
-            if (buf.length > MAX_FILE_BYTES || isBinaryBuffer(buf)) {
-              continue;
-            }
-
-            scanContent(toPosixRelative(resolvedRoot, safePath), buf.toString('utf8'));
+            await tryScanFile(fullPath, relPosix);
           }
         };
 

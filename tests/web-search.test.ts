@@ -212,6 +212,85 @@ describe('GeminiWebSearchClient', () => {
     );
     expect(generateContent).not.toHaveBeenCalled();
   });
+
+  it('forwards signal to config.abortSignal and short-circuits pre-aborted signals while preserving AbortError and redacting apiKey', async () => {
+    const secretKey = 'secret-abort-key';
+    const controller = new AbortController();
+    const generateContent = vi.fn<
+      (params: GenerateContentParameters) => Promise<GeminiGenerateContentResult>
+    >(async () => ({
+      text: 'ok',
+    }));
+
+    const searchClient = new GeminiWebSearchClient({
+      apiKey: secretKey,
+      model: 'gemini-2.5-flash',
+      client: { generateContent },
+    });
+
+    await searchClient.search({
+      query: 'abort test',
+      signal: controller.signal,
+    });
+
+    expect(generateContent).toHaveBeenCalledWith({
+      model: 'gemini-2.5-flash',
+      contents: [{ role: 'user', parts: [{ text: 'abort test' }] }],
+      config: {
+        systemInstruction: WEB_SEARCH_SYSTEM_INSTRUCTION,
+        tools: [{ googleSearch: {} }],
+        maxOutputTokens: 768,
+        abortSignal: controller.signal,
+      },
+    });
+
+    // Pre-aborted signal with apiKey in reason -> throws sanitized AbortError without calling generateContent
+    generateContent.mockClear();
+    const preAborted = new AbortController();
+    preAborted.abort(new Error(`Cancelled with ${secretKey}`));
+    let caughtPreAbort: unknown;
+    try {
+      await searchClient.search({
+        query: 'pre-aborted',
+        signal: preAborted.signal,
+      });
+    } catch (err: unknown) {
+      caughtPreAbort = err;
+    }
+    expect(generateContent).not.toHaveBeenCalled();
+    expect(caughtPreAbort).toBeInstanceOf(Error);
+    expect((caughtPreAbort as Error).name).toBe('AbortError');
+    expect((caughtPreAbort as Error).message).toBe('Cancelled with [REDACTED]');
+
+    // SDK throws DOMException('...', 'AbortError') containing apiKey -> preserves AbortError and redacts key
+    const sdkAbortClient = new GeminiWebSearchClient({
+      apiKey: secretKey,
+      model: 'gemini-2.5-flash',
+      client: {
+        generateContent: vi.fn(async () => {
+          throw new DOMException(
+            `Aborted request for ${secretKey}`,
+            'AbortError',
+          );
+        }),
+      },
+    });
+
+    let caughtSdkAbort: unknown;
+    try {
+      await sdkAbortClient.search({
+        query: 'sdk abort',
+        signal: new AbortController().signal,
+      });
+    } catch (err: unknown) {
+      caughtSdkAbort = err;
+    }
+    expect(caughtSdkAbort).toBeInstanceOf(DOMException);
+    expect((caughtSdkAbort as Error).name).toBe('AbortError');
+    expect((caughtSdkAbort as Error).message).toBe(
+      'Aborted request for [REDACTED]',
+    );
+  });
 });
 
 describe('createWebSearchTool', () => {
@@ -424,5 +503,58 @@ describe('createWebSearchTool', () => {
     expect(validateWebSearchUri('https://b.com/\x00x')).toBeUndefined();
     expect(validateWebSearchUri('https://b.com/\x1b[31m')).toBeUndefined();
     expect(validateWebSearchUri('https://b.com/ok')).toBe('https://b.com/ok');
+  });
+
+  it('short-circuits on pre-aborted signal, forwards context.signal to client.search, and fails closed if aborted mid-flight', async () => {
+    const search = vi.fn(async () => ({
+      summary: 'Signal result',
+      sources: [],
+      usage: { promptTokens: 5, candidatesTokens: 5, totalTokens: 10 },
+    }));
+    const tool = createWebSearchTool({ search });
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const abortedRes = await tool.execute(
+      { query: 'vitest abort' },
+      { workspaceRoot: 'C:\\src\\takt', signal: preAborted.signal },
+    );
+    expect(abortedRes).toEqual({
+      ok: false,
+      output: 'Error: Web search aborted.',
+    });
+    expect(search).not.toHaveBeenCalled();
+
+    const active = new AbortController();
+    const okRes = await tool.execute(
+      { query: 'vitest abort' },
+      { workspaceRoot: 'C:\\src\\takt', signal: active.signal },
+    );
+    expect(okRes.ok).toBe(true);
+    expect(search).toHaveBeenCalledWith({
+      query: 'vitest abort',
+      signal: active.signal,
+    });
+
+    // Mid-flight abort even if client.search resolves
+    const midAbort = new AbortController();
+    const midTool = createWebSearchTool({
+      search: vi.fn(async () => {
+        midAbort.abort();
+        return {
+          summary: 'Late result',
+          sources: [],
+          usage: { promptTokens: 1, candidatesTokens: 1, totalTokens: 2 },
+        };
+      }),
+    });
+    const midRes = await midTool.execute(
+      { query: 'vitest mid-abort' },
+      { workspaceRoot: 'C:\\src\\takt', signal: midAbort.signal },
+    );
+    expect(midRes).toEqual({
+      ok: false,
+      output: 'Error: Web search aborted.',
+    });
   });
 });

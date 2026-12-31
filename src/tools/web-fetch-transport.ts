@@ -42,6 +42,7 @@ export interface WebFetchTransportParams {
   timeoutMs?: number;
   maxBytes?: number;
   maxRedirects?: number;
+  signal?: AbortSignal;
 }
 
 /** Result returned by WebFetchTransport.fetch(). */
@@ -309,11 +310,52 @@ function defaultHttpRequest(
   return http.request(reqOptions, callback);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function createAbortError(signal?: AbortSignal): Error {
+  const reason: unknown = signal?.reason;
+  if (reason instanceof Error && reason.name === 'AbortError') {
+    return reason;
+  }
+  if (isRecord(reason) && reason.name === 'AbortError') {
+    const message =
+      typeof reason.message === 'string' && reason.message.length > 0
+        ? reason.message
+        : 'Operation aborted.';
+    const error = new Error(message);
+    error.name = 'AbortError';
+    return error;
+  }
+  const message =
+    reason instanceof Error && reason.message.length > 0
+      ? reason.message
+      : typeof reason === 'string' && reason.length > 0
+        ? reason
+        : 'Operation aborted.';
+  const error = new Error(message);
+  error.name = 'AbortError';
+  return error;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createAbortError(signal);
+  }
+}
+
 function raceWithDeadline<T>(
   promise: Promise<T>,
   remainingMs: number,
   timeoutMessage: string,
+  signal?: AbortSignal,
 ): Promise<T> {
+  if (signal?.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(createAbortError(signal));
+  }
+
   if (remainingMs <= 0) {
     promise.catch(() => {});
     return Promise.reject(new Error(timeoutMessage));
@@ -321,25 +363,44 @@ function raceWithDeadline<T>(
 
   return new Promise<T>((resolve, reject) => {
     let settled = false;
+
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = (): void => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        promise.catch(() => {});
+        reject(createAbortError(signal));
+      }
+    };
+
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
+        cleanup();
+        promise.catch(() => {});
         reject(new Error(timeoutMessage));
       }
     }, remainingMs);
+
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     promise.then(
       (value) => {
         if (!settled) {
           settled = true;
-          clearTimeout(timer);
+          cleanup();
           resolve(value);
         }
       },
       (err: unknown) => {
         if (!settled) {
           settled = true;
-          clearTimeout(timer);
+          cleanup();
           reject(err);
         }
       },
@@ -426,11 +487,14 @@ async function resolvePinnedAddress(
   deadline: number,
   now: () => number,
   timeoutMessage: string,
+  signal?: AbortSignal,
 ): Promise<{
   pinned: DnsAddress;
   requestHostname: string;
   servername?: string;
 }> {
+  throwIfAborted(signal);
+
   const rawHostname = url.hostname.toLowerCase();
 
   // Direct IPv6 literal
@@ -458,11 +522,14 @@ async function resolvePinnedAddress(
     };
   }
 
+  throwIfAborted(signal);
+
   const remainingMs = deadline - now();
   const addresses = await raceWithDeadline(
     lookup(normalizedHost),
     remainingMs,
     timeoutMessage,
+    signal,
   );
 
   if (!Array.isArray(addresses) || addresses.length === 0) {
@@ -498,7 +565,12 @@ function executeSingleHop(
   now: () => number,
   timeoutMessage: string,
   requestFn: TransportRequestFn,
+  signal?: AbortSignal,
 ): Promise<SingleHopOutcome> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError(signal));
+  }
+
   const remainingMs = deadline - now();
   if (remainingMs <= 0) {
     return Promise.reject(new Error(timeoutMessage));
@@ -509,8 +581,13 @@ function executeSingleHop(
     let req: TransportClientRequest | undefined;
     let activeRes: TransportIncomingResponse | undefined;
 
+    const onAbort = (): void => {
+      fail(createAbortError(signal));
+    };
+
     const cleanup = (): void => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
     };
 
     const fail = (err: Error): void => {
@@ -536,6 +613,8 @@ function executeSingleHop(
     const timer = setTimeout(() => {
       fail(new Error(timeoutMessage));
     }, remainingMs);
+
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     const protocol = url.protocol === 'https:' ? 'https:' : 'http:';
     const port = protocol === 'https:' ? 443 : 80;
@@ -568,6 +647,11 @@ function executeSingleHop(
           res.on('error', (err: Error) => {
             fail(err);
           });
+
+          if (signal?.aborted) {
+            fail(createAbortError(signal));
+            return;
+          }
 
           if (now() >= deadline) {
             fail(new Error(timeoutMessage));
@@ -644,6 +728,10 @@ function executeSingleHop(
             if (settled) {
               return;
             }
+            if (signal?.aborted) {
+              fail(createAbortError(signal));
+              return;
+            }
             if (now() >= deadline) {
               fail(new Error(timeoutMessage));
               return;
@@ -692,6 +780,11 @@ function executeSingleHop(
         fail(err);
       });
 
+      if (settled) {
+        req.destroy();
+        return;
+      }
+
       req.end();
     } catch (err: unknown) {
       fail(err instanceof Error ? err : new Error(String(err)));
@@ -714,6 +807,9 @@ export function createNodeWebFetchTransport(
     async fetch(
       params: WebFetchTransportParams,
     ): Promise<WebFetchTransportResult> {
+      const { signal } = params;
+      throwIfAborted(signal);
+
       const timeoutMs = params.timeoutMs ?? DEFAULT_TIMEOUT_MS;
       const maxBytes = params.maxBytes ?? MAX_FETCH_BYTES;
       const maxRedirects = params.maxRedirects ?? MAX_REDIRECTS;
@@ -735,6 +831,8 @@ export function createNodeWebFetchTransport(
       let redirectsFollowed = 0;
 
       for (;;) {
+        throwIfAborted(signal);
+
         if (now() >= deadline) {
           throw new Error(timeoutMessage);
         }
@@ -746,7 +844,10 @@ export function createNodeWebFetchTransport(
             deadline,
             now,
             timeoutMessage,
+            signal,
           );
+
+        throwIfAborted(signal);
 
         const outcome = await executeSingleHop(
           currentUrl,
@@ -758,6 +859,7 @@ export function createNodeWebFetchTransport(
           now,
           timeoutMessage,
           requestFn,
+          signal,
         );
 
         if (outcome.kind === 'ok') {
@@ -769,6 +871,8 @@ export function createNodeWebFetchTransport(
             truncatedBytes: outcome.truncatedBytes,
           };
         }
+
+        throwIfAborted(signal);
 
         if (redirectsFollowed >= maxRedirects) {
           throw new Error(`Too many redirects (max ${maxRedirects}).`);

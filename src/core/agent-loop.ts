@@ -11,6 +11,7 @@ import type {
 } from '../types.js';
 import type { ToolRegistry } from '../tools/registry.js';
 import type { TokenTracker } from './token-tracker.js';
+import { validateConversationHistory } from './session-store.js';
 
 /** Concise default system prompt (< 250 tokens) emphasizing token efficiency. */
 export const DEFAULT_SYSTEM_INSTRUCTION =
@@ -41,7 +42,12 @@ const CLOSING_TRANSCRIPT_TAG_RE = /<\/conversation_transcript>/gi;
 /** Outcome returned by AgentLoop.compactHistory(). */
 export interface CompactResult {
   compacted: boolean;
-  reason: 'compacted' | 'empty' | 'token_budget' | 'empty_summary';
+  reason:
+    | 'compacted'
+    | 'empty'
+    | 'token_budget'
+    | 'empty_summary'
+    | 'aborted';
   previousMessageCount: number;
   currentMessageCount: number;
   usage: TokenUsage;
@@ -52,6 +58,7 @@ export interface CompactResult {
 export interface AgentLoopCallbacks {
   onLlmStart?: (step: number, maxSteps: number) => void;
   onLlmEnd?: (step: number) => void;
+  onTextDelta?: (chunk: string) => void;
   onToolCall?: (name: string, args: Record<string, unknown>) => void;
   onToolResult?: (name: string, result: ToolResult) => void;
 }
@@ -60,9 +67,38 @@ export interface AgentLoopCallbacks {
 export interface AgentTurnResult {
   answer: string;
   steps: number;
-  stopReason: 'completed' | 'max_steps' | 'token_budget';
+  stopReason: 'completed' | 'max_steps' | 'token_budget' | 'aborted';
   turnUsage: TokenUsage;
   cumulativeUsage: TokenUsage;
+}
+
+/**
+ * Returns true if the AbortSignal is aborted or the error represents an AbortError
+ * (including Error and DOMException instances with name === 'AbortError').
+ */
+export function isAbortError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) {
+    return true;
+  }
+  if (error instanceof Error && error.name === 'AbortError') {
+    return true;
+  }
+  if (
+    typeof DOMException !== 'undefined' &&
+    error instanceof DOMException &&
+    error.name === 'AbortError'
+  ) {
+    return true;
+  }
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name: unknown }).name === 'AbortError'
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /** Dependency-injected configuration for AgentLoop. */
@@ -113,14 +149,38 @@ export class AgentLoop {
     this._history = [];
   }
 
+  /**
+   * Validates conversation invariants and atomically replaces history with a deep clone.
+   * Leaves existing history unchanged if validation fails, and never mutates TokenTracker.
+   */
+  restoreHistory(messages: readonly ConversationMessage[]): void {
+    const validated = validateConversationHistory(messages);
+    this._history = validated;
+  }
+
   /** Summarizes and replaces conversation history to reduce prompt size. */
-  async compactHistory(focus?: string): Promise<CompactResult> {
+  async compactHistory(
+    focus?: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<CompactResult> {
+    const signal = options?.signal;
     const previousMessageCount = this._history.length;
     const emptyUsage: TokenUsage = {
       promptTokens: 0,
       candidatesTokens: 0,
       totalTokens: 0,
     };
+
+    if (signal?.aborted) {
+      return {
+        compacted: false,
+        reason: 'aborted',
+        previousMessageCount,
+        currentMessageCount: previousMessageCount,
+        usage: emptyUsage,
+        cumulativeUsage: this.tracker.cumulative,
+      };
+    }
 
     if (previousMessageCount === 0) {
       return {
@@ -154,12 +214,36 @@ export class AgentLoop {
         systemInstruction: COMPACTION_SYSTEM_INSTRUCTION,
         contents: [{ role: 'user', parts: [{ type: 'text', text: prompt }] }],
         tools: [],
+        ...(signal !== undefined ? { signal } : {}),
       });
+    } catch (error: unknown) {
+      if (isAbortError(error, signal)) {
+        return {
+          compacted: false,
+          reason: 'aborted',
+          previousMessageCount,
+          currentMessageCount: previousMessageCount,
+          usage: emptyUsage,
+          cumulativeUsage: this.tracker.cumulative,
+        };
+      }
+      throw error;
     } finally {
       this.callbacks?.onLlmEnd?.(1);
     }
 
     this.tracker.record(response.usage);
+
+    if (signal?.aborted) {
+      return {
+        compacted: false,
+        reason: 'aborted',
+        previousMessageCount,
+        currentMessageCount: previousMessageCount,
+        usage: this.tracker.lastTurn,
+        cumulativeUsage: this.tracker.cumulative,
+      };
+    }
 
     const summary = response.text?.trim() ?? '';
     if (summary.length === 0) {
@@ -195,12 +279,28 @@ export class AgentLoop {
   }
 
   /** Executes one user turn, running tool calls up to maxSteps or tokenBudget. */
-  async runTurn(userInput: string): Promise<AgentTurnResult> {
+  async runTurn(
+    userInput: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<AgentTurnResult> {
+    const signal = options?.signal;
     const turnUsage: TokenUsage = {
       promptTokens: 0,
       candidatesTokens: 0,
       totalTokens: 0,
     };
+
+    const buildAbortedResult = (steps: number): AgentTurnResult => ({
+      answer: 'Turn cancelled.',
+      steps,
+      stopReason: 'aborted',
+      turnUsage,
+      cumulativeUsage: this.tracker.cumulative,
+    });
+
+    if (signal?.aborted) {
+      return buildAbortedResult(0);
+    }
 
     if (this.tracker.isOverBudget()) {
       return {
@@ -219,9 +319,15 @@ export class AgentLoop {
     });
 
     const limit = Math.max(0, this.maxSteps);
+    let completedSteps = 0;
 
     try {
       for (let step = 1; step <= limit; step++) {
+        if (signal?.aborted) {
+          this._history.length = historyStart;
+          return buildAbortedResult(completedSteps);
+        }
+
         let response: LlmResponse;
         this.callbacks?.onLlmStart?.(step, limit);
         try {
@@ -229,6 +335,10 @@ export class AgentLoop {
             systemInstruction: this.systemInstruction,
             contents: [...this._history],
             tools: this.registry.getDefinitions(),
+            ...(signal !== undefined ? { signal } : {}),
+            ...(this.callbacks?.onTextDelta !== undefined
+              ? { onTextDelta: this.callbacks.onTextDelta }
+              : {}),
           });
         } finally {
           this.callbacks?.onLlmEnd?.(step);
@@ -238,6 +348,12 @@ export class AgentLoop {
         turnUsage.promptTokens += response.usage.promptTokens;
         turnUsage.candidatesTokens += response.usage.candidatesTokens;
         turnUsage.totalTokens += response.usage.totalTokens;
+        completedSteps = step;
+
+        if (signal?.aborted) {
+          this._history.length = historyStart;
+          return buildAbortedResult(completedSteps);
+        }
 
         if (response.functionCalls.length === 0) {
           this._history.push({
@@ -273,13 +389,19 @@ export class AgentLoop {
           parts: this.buildModelParts(response.text, response.functionCalls),
         });
 
-        const functionResponses = await this.executeFunctionCalls(
+        const execution = await this.executeFunctionCalls(
           response.functionCalls,
           turnUsage,
+          signal,
         );
+        if (execution.aborted || signal?.aborted) {
+          this._history.length = historyStart;
+          return buildAbortedResult(completedSteps);
+        }
+
         this._history.push({
           role: 'user',
-          parts: functionResponses,
+          parts: execution.responses,
         });
 
         if (this.tracker.isOverBudget()) {
@@ -298,6 +420,11 @@ export class AgentLoop {
         }
       }
 
+      if (signal?.aborted) {
+        this._history.length = historyStart;
+        return buildAbortedResult(completedSteps);
+      }
+
       const maxStepsAnswer = `Stopped after reaching max steps (${limit}) without a final answer.`;
       this._history.push({
         role: 'model',
@@ -313,6 +440,9 @@ export class AgentLoop {
       };
     } catch (error: unknown) {
       this._history.length = historyStart;
+      if (isAbortError(error, signal)) {
+        return buildAbortedResult(completedSteps);
+      }
       throw error;
     }
   }
@@ -337,10 +467,18 @@ export class AgentLoop {
   private async executeFunctionCalls(
     calls: FunctionCallPart[],
     turnUsage: TokenUsage,
-  ): Promise<FunctionResponsePart[]> {
+    signal?: AbortSignal,
+  ): Promise<
+    | { aborted: true }
+    | { aborted: false; responses: FunctionResponsePart[] }
+  > {
     const responses: FunctionResponsePart[] = [];
 
     for (const call of calls) {
+      if (signal?.aborted) {
+        return { aborted: true };
+      }
+
       let result: ToolResult;
       if (this.tracker.isOverBudget()) {
         result = {
@@ -349,7 +487,16 @@ export class AgentLoop {
         };
       } else {
         this.callbacks?.onToolCall?.(call.name, call.args);
-        result = await this.executeSingleCall(call);
+        if (signal?.aborted) {
+          return { aborted: true };
+        }
+
+        const outcome = await this.executeSingleCall(call, signal);
+        if (outcome.aborted || signal?.aborted) {
+          return { aborted: true };
+        }
+
+        result = outcome.result;
         if (result.usage) {
           this.tracker.addUsage(result.usage);
           turnUsage.promptTokens += result.usage.promptTokens;
@@ -375,26 +522,55 @@ export class AgentLoop {
       });
     }
 
-    return responses;
+    return { aborted: false, responses };
   }
 
-  private async executeSingleCall(call: FunctionCallPart): Promise<ToolResult> {
+  private async executeSingleCall(
+    call: FunctionCallPart,
+    signal?: AbortSignal,
+  ): Promise<{ aborted: true } | { aborted: false; result: ToolResult }> {
+    if (signal?.aborted) {
+      return { aborted: true };
+    }
+
     const tool = this.registry.get(call.name);
 
     if (tool && this.registry.isAllowed(tool) && tool.requiresConfirmation) {
-      const approved = await this.confirm(call.name, call.args);
+      const approved =
+        signal !== undefined
+          ? await this.confirm(call.name, call.args, signal)
+          : await this.confirm(call.name, call.args);
+
+      if (signal?.aborted) {
+        return { aborted: true };
+      }
+
       if (!approved) {
         return {
-          ok: false,
-          output: 'User denied execution of this tool.',
+          aborted: false,
+          result: {
+            ok: false,
+            output: 'User denied execution of this tool.',
+          },
         };
       }
     }
 
-    return this.registry.execute(call.name, call.args, {
+    if (signal?.aborted) {
+      return { aborted: true };
+    }
+
+    const result = await this.registry.execute(call.name, call.args, {
       workspaceRoot: this.workspaceRoot,
       remainingTokenBudget: this.tracker.remaining,
+      ...(signal !== undefined ? { signal } : {}),
     });
+
+    if (signal?.aborted) {
+      return { aborted: true };
+    }
+
+    return { aborted: false, result };
   }
 }
 

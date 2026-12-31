@@ -703,4 +703,196 @@ describe('createNodeWebFetchTransport', () => {
     expect(result.truncatedBytes).toBe(false);
     expect(result.body).toBe('Hello 🚀 World');
   });
+
+  it('aborts immediately with AbortError before DNS or request when signal is pre-aborted', async () => {
+    const lookup = vi.fn(async (): Promise<DnsAddress[]> => [
+      { address: '93.184.216.34', family: 4 },
+    ]);
+    const request = vi.fn<TransportRequestFn>();
+    const transport = createNodeWebFetchTransport({ lookup, request });
+
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      transport.fetch({
+        url: 'https://example.com/pre-aborted',
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    await expect(
+      transport.fetch({
+        url: 'https://93.184.216.34/pre-aborted-ip',
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(lookup).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('aborts immediately while DNS lookup is pending and cleans up the abort listener', async () => {
+    let rejectLookup: ((err: Error) => void) | undefined;
+    const lookup = vi.fn(
+      () =>
+        new Promise<DnsAddress[]>((_resolve, reject) => {
+          rejectLookup = reject;
+        }),
+    );
+    const request = vi.fn<TransportRequestFn>();
+    const transport = createNodeWebFetchTransport({ lookup, request });
+
+    const controller = new AbortController();
+    const addSpy = vi.spyOn(controller.signal, 'addEventListener');
+    const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+
+    const promise = transport.fetch({
+      url: 'https://example.com/slow-dns',
+      signal: controller.signal,
+    });
+
+    // Wait a microtask so lookup() has been invoked and listener registered
+    await Promise.resolve();
+    controller.abort(new Error('cancelled during dns'));
+
+    await expect(promise).rejects.toMatchObject({
+      name: 'AbortError',
+      message: 'cancelled during dns',
+    });
+    expect(request).not.toHaveBeenCalled();
+    expect(addSpy).toHaveBeenCalledTimes(1);
+    expect(removeSpy).toHaveBeenCalledTimes(1);
+
+    // Ensure late rejection of underlying lookup causes no unhandled rejection
+    rejectLookup?.(new Error('late dns failure'));
+    await Promise.resolve();
+  });
+
+  it('aborts cleanly during a redirect hop before issuing the next request', async () => {
+    const controller = new AbortController();
+    let lookupCount = 0;
+    const lookup = vi.fn(async (): Promise<DnsAddress[]> => {
+      lookupCount += 1;
+      if (lookupCount === 2) {
+        controller.abort();
+      }
+      return [{ address: '93.184.216.34', family: 4 }];
+    });
+
+    let hop = 0;
+    const request = vi.fn<TransportRequestFn>((_options, cb) => {
+      hop += 1;
+      const res = new MockResponse(302, { location: '/next' });
+      return new MockRequest(() => cb(res));
+    });
+
+    const transport = createNodeWebFetchTransport({ lookup, request });
+    await expect(
+      transport.fetch({
+        url: 'https://example.com/start',
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(hop).toBe(1);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts mid-stream, destroys req and res, and removes the abort listener', async () => {
+    let mockReq: MockRequest | undefined;
+    let mockRes: MockResponse | undefined;
+
+    const controller = new AbortController();
+    const addSpy = vi.spyOn(controller.signal, 'addEventListener');
+    const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+
+    const transport = createNodeWebFetchTransport({
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      request: (_options, cb) => {
+        mockRes = new MockResponse(
+          200,
+          { 'content-type': 'text/plain' },
+          true,
+        );
+        mockReq = new MockRequest(() => {
+          cb(mockRes!);
+          mockRes!.emit('data', Buffer.from('partial '));
+          controller.abort();
+        });
+        return mockReq;
+      },
+    });
+
+    await expect(
+      transport.fetch({
+        url: 'https://example.com/stream',
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(mockReq?.destroyed).toBe(true);
+    expect(mockRes?.destroyed).toBe(true);
+    expect(removeSpy).toHaveBeenCalledTimes(addSpy.mock.calls.length);
+  });
+
+  it('destroys active request if aborted before response headers arrive and cleans up listener on success', async () => {
+    let inFlightReq: MockRequest | undefined;
+    const inflightController = new AbortController();
+    const inflightAddSpy = vi.spyOn(
+      inflightController.signal,
+      'addEventListener',
+    );
+    const inflightRemoveSpy = vi.spyOn(
+      inflightController.signal,
+      'removeEventListener',
+    );
+
+    const pendingTransport = createNodeWebFetchTransport({
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      request: () => {
+        inFlightReq = new MockRequest();
+        return inFlightReq;
+      },
+    });
+
+    const pendingPromise = pendingTransport.fetch({
+      url: 'https://example.com/pending',
+      signal: inflightController.signal,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    inflightController.abort();
+
+    await expect(pendingPromise).rejects.toMatchObject({ name: 'AbortError' });
+    expect(inFlightReq?.destroyed).toBe(true);
+    expect(inflightRemoveSpy).toHaveBeenCalledTimes(
+      inflightAddSpy.mock.calls.length,
+    );
+
+    // Also verify listener cleanup after a normal successful fetch
+    const okController = new AbortController();
+    const okAddSpy = vi.spyOn(okController.signal, 'addEventListener');
+    const okRemoveSpy = vi.spyOn(okController.signal, 'removeEventListener');
+
+    const okTransport = createNodeWebFetchTransport({
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      request: (_options, cb) => {
+        const res = new MockResponse(200, { 'content-type': 'text/plain' });
+        return new MockRequest(() => {
+          cb(res);
+          res.emit('data', Buffer.from('done'));
+          res.emit('end');
+        });
+      },
+    });
+
+    const okResult = await okTransport.fetch({
+      url: 'https://example.com/ok',
+      signal: okController.signal,
+    });
+    expect(okResult.body).toBe('done');
+    expect(okAddSpy.mock.calls.length).toBeGreaterThan(0);
+    expect(okRemoveSpy).toHaveBeenCalledTimes(okAddSpy.mock.calls.length);
+  });
 });

@@ -820,6 +820,8 @@ export class TaktSessionController {
           'warning',
           'Compaction returned an empty summary; history was kept unchanged.',
         );
+      } else if (result.reason === 'aborted') {
+        this.appendNotice('warning', 'Compaction cancelled.');
       } else {
         this.appendNotice('info', 'Nothing to compact: conversation is empty.');
       }

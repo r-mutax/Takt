@@ -79,6 +79,7 @@ describe('loadConfig', () => {
       showVersion: false,
     });
     expect(config.prompt).toBeUndefined();
+    expect(config.resume).toBeUndefined();
   });
 
   it('loads values from .env file in cwd', () => {
@@ -237,6 +238,27 @@ describe('loadConfig', () => {
     expect(() => loadConfig(['--preset'], {}, dir)).toThrow(/Missing value/i);
     expect(() => loadConfig(['--preset='], {}, dir)).toThrow(/--preset/);
     expect(() => loadConfig(['--preset', '   '], {}, dir)).toThrow(/--preset/);
+  });
+
+  it('parses --resume and --resume= and defaults to undefined', () => {
+    const dir = createTempDir();
+
+    expect(loadConfig([], {}, dir).resume).toBeUndefined();
+    expect(loadConfig(['--resume', 'latest'], {}, dir).resume).toBe('latest');
+    expect(loadConfig(['--resume=my-session'], {}, dir).resume).toBe('my-session');
+    expect(loadConfig(['--resume', '  trimmed-name  '], {}, dir).resume).toBe(
+      'trimmed-name',
+    );
+  });
+
+  it('throws clear errors on missing, empty, or whitespace-only --resume values', () => {
+    const dir = createTempDir();
+
+    expect(() => loadConfig(['--resume'], {}, dir)).toThrow(/Missing value/i);
+    expect(() => loadConfig(['--resume', ''], {}, dir)).toThrow(/--resume/);
+    expect(() => loadConfig(['--resume='], {}, dir)).toThrow(/--resume/);
+    expect(() => loadConfig(['--resume', '   '], {}, dir)).toThrow(/--resume/);
+    expect(() => loadConfig(['--resume=   '], {}, dir)).toThrow(/--resume/);
   });
 });
 
